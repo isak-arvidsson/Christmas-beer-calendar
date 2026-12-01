@@ -56,7 +56,12 @@ export const DayView: React.FC<DayViewProps> = ({
   const [isClearing, setIsClearing] = useState<boolean>(false);
   const isEditingNotesRef = React.useRef<boolean>(false);
 
-  // Sync local state if active tester changes, beer day changes, or remote score updates
+  const savedScore = userHasRated ? userCurrentRating.score : undefined;
+  const savedRatedAt = userCurrentRating?.ratedAt;
+  const hasPendingScoreChange =
+    savedScore !== undefined && Math.abs(sliderScore - savedScore) > 0.001;
+
+  // Sync local state only when day, active tester, or the active tester's own saved rating changes
   useEffect(() => {
     const existing = ratings[activeTesterId];
     setSliderScore(existing?.score ?? 7.0);
@@ -64,7 +69,8 @@ export const DayView: React.FC<DayViewProps> = ({
     if (!isEditingNotesRef.current) {
       setTastingNotes(existing?.notes ?? '');
     }
-  }, [day, activeTesterId, ratings]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, activeTesterId, savedScore, savedRatedAt]);
 
   // Close clear dialog when switching day or pressing Escape
   useEffect(() => {
@@ -99,12 +105,17 @@ export const DayView: React.FC<DayViewProps> = ({
   const stats = computeDayRatingStats(ratings);
   const averageStyle = stats.average !== null ? getScoreStyle(stats.average) : null;
 
-  // Handle immediate slider change
+  // Stage slider value locally without saving until the user explicitly confirms
   const handleScoreChange = (newScore: number) => {
     if (!isAuthenticated) return;
     setSliderScore(newScore);
+  };
+
+  // Persist the staged score (along with current tags & notes) when explicitly confirmed
+  const handleConfirmScore = () => {
+    if (!isAuthenticated) return;
     onUpdateRating(day, activeTesterId, {
-      score: newScore,
+      score: sliderScore,
       notes: tastingNotes,
       flavorTags: selectedTags,
       ratedAt: new Date().toISOString(),
@@ -113,30 +124,42 @@ export const DayView: React.FC<DayViewProps> = ({
     setTimeout(() => setHasSavedFeedback(false), 1500);
   };
 
+  // Revert an unconfirmed slider adjustment back to the saved score
+  const handleCancelScore = () => {
+    if (savedScore !== undefined) {
+      setSliderScore(savedScore);
+    }
+  };
+
   const handleToggleTag = (tag: string) => {
     if (!isAuthenticated) return;
     const nextTags = selectedTags.includes(tag)
       ? selectedTags.filter((t) => t !== tag)
       : [...selectedTags, tag];
     setSelectedTags(nextTags);
-    onUpdateRating(day, activeTesterId, {
-      score: sliderScore,
-      notes: tastingNotes,
-      flavorTags: nextTags,
-      ratedAt: new Date().toISOString(),
-    });
+    // Only auto-persist tags if the user has already confirmed a score for this day
+    if (userHasRated && savedScore !== undefined) {
+      onUpdateRating(day, activeTesterId, {
+        score: savedScore,
+        notes: tastingNotes,
+        flavorTags: nextTags,
+        ratedAt: new Date().toISOString(),
+      });
+    }
   };
 
   const handleNotesBlur = () => {
     isEditingNotesRef.current = false;
     if (!isAuthenticated) return;
-    if (!userHasRated && tastingNotes.trim() === '' && selectedTags.length === 0) return;
-    onUpdateRating(day, activeTesterId, {
-      score: sliderScore,
-      notes: tastingNotes,
-      flavorTags: selectedTags,
-      ratedAt: new Date().toISOString(),
-    });
+    // Only auto-persist notes if the user has already confirmed a score for this day
+    if (userHasRated && savedScore !== undefined) {
+      onUpdateRating(day, activeTesterId, {
+        score: savedScore,
+        notes: tastingNotes,
+        flavorTags: selectedTags,
+        ratedAt: new Date().toISOString(),
+      });
+    }
   };
 
   return (
@@ -390,6 +413,12 @@ export const DayView: React.FC<DayViewProps> = ({
               onChange={handleScoreChange}
               disabled={!isAuthenticated}
               tasterName={activeTester.name}
+              isSaved={userHasRated}
+              savedValue={savedScore}
+              hasPendingChange={hasPendingScoreChange}
+              onConfirm={handleConfirmScore}
+              onCancel={handleCancelScore}
+              isSaving={savingState === 'saving'}
             />
 
             {/* Optional Flavor Tags (As requested in user questionnaire) */}

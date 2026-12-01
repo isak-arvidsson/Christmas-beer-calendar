@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Snowflake, Flame, Trophy } from 'lucide-react';
+import { Sparkles, Snowflake, Flame, Trophy, Check, RotateCcw } from 'lucide-react';
 import { getScoreStyle } from '../utils/colors.ts';
 
 interface RatingSliderProps {
@@ -7,12 +7,24 @@ interface RatingSliderProps {
   onChange: (newValue: number) => void;
   disabled?: boolean;
   tasterName?: string;
+  isSaved?: boolean;
+  savedValue?: number;
+  hasPendingChange?: boolean;
+  onConfirm?: () => void;
+  onCancel?: () => void;
+  isSaving?: boolean;
 }
 
 export const RatingSlider: React.FC<RatingSliderProps> = ({
   value,
   onChange,
   disabled = false,
+  isSaved = false,
+  savedValue,
+  hasPendingChange = false,
+  onConfirm,
+  onCancel,
+  isSaving = false,
 }) => {
   const currentStyle = getScoreStyle(value);
 
@@ -25,6 +37,7 @@ export const RatingSlider: React.FC<RatingSliderProps> = ({
 
   // Percent along the track
   const percent = (value / 10) * 100;
+  const showConfirmBar = !disabled && (!isSaved || hasPendingChange);
 
   return (
     <div
@@ -37,14 +50,24 @@ export const RatingSlider: React.FC<RatingSliderProps> = ({
     >
       {/* Header with Sensory Label & Live Numeric Score */}
       <div className="flex items-center justify-between gap-4 mb-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col gap-0.5">
           <span className="text-sm font-semibold" style={{ color: currentStyle.color }}>
             {currentStyle.label}
           </span>
+          {!isSaved && !disabled && (
+            <span className="text-[11px] text-slate-400">
+              Ej sparat ännu — bekräfta nedan
+            </span>
+          )}
+          {isSaved && hasPendingChange && typeof savedValue === 'number' && (
+            <span className="text-[11px] text-amber-300">
+              Osparad ändring (nuvarande: {savedValue.toFixed(1)})
+            </span>
+          )}
         </div>
 
         {/* Large Score Display with 1-decimal accuracy */}
-        <div className="flex items-baseline gap-1">
+        <div className="flex items-baseline gap-1 shrink-0">
           <div
             className="text-4xl md:text-5xl font-extrabold tabular-nums tracking-tight transition-colors duration-200"
             style={{ color: currentStyle.color }}
@@ -103,6 +126,43 @@ export const RatingSlider: React.FC<RatingSliderProps> = ({
           )}
         </div>
       </div>
+
+      {/* Explicit Confirmation Bar */}
+      {showConfirmBar && onConfirm && (
+        <div className="mt-3 pt-3 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2.5">
+          <span className="text-xs text-slate-400">
+            {isSaved
+              ? 'Bekräfta för att uppdatera ditt betyg.'
+              : 'Dra reglaget och bekräfta för att spara.'}
+          </span>
+          <div className="flex items-center gap-2 ml-auto">
+            {isSaved && hasPendingChange && onCancel && (
+              <button
+                type="button"
+                onClick={onCancel}
+                disabled={isSaving}
+                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700/80 hover:bg-slate-800 hover:text-white transition-colors disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Ångra</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onConfirm}
+              disabled={isSaving}
+              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs sm:text-sm font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors shadow-md shadow-amber-950/30 disabled:opacity-60"
+            >
+              <Check className="w-4 h-4 stroke-[2.5]" />
+              <span>
+                {isSaved
+                  ? `Bekräfta nytt betyg (${value.toFixed(1)})`
+                  : `Bekräfta betyg (${value.toFixed(1)})`}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
