@@ -176,7 +176,7 @@ export function subscribeToRatings(
 
           next[day][testerId] = {
             score: Math.round(data.score * 10) / 10,
-            notes: typeof data.notes === 'string' ? data.notes : '',
+            notes: typeof data.notes === 'string' ? data.notes.trim() : '',
             flavorTags: Array.isArray(data.flavorTags)
               ? data.flavorTags.filter((t): t is string => typeof t === 'string')
               : [],
@@ -217,7 +217,7 @@ export async function saveRatingToFirestore(
   const pathForWrite = `ratings/${docId}`;
 
   const safeScore = Math.min(10, Math.max(0, Math.round(rating.score * 10) / 10));
-  const safeNotes = (rating.notes || '').slice(0, 1000);
+  const safeNotes = (rating.notes || '').trim().slice(0, 1000);
   const safeTags = (rating.flavorTags || [])
     .filter((t): t is string => typeof t === 'string' && t.length > 0)
     .slice(0, 20)

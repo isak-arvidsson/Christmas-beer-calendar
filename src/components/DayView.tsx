@@ -114,9 +114,11 @@ export const DayView: React.FC<DayViewProps> = ({
   // Persist the staged score (along with current tags & notes) when explicitly confirmed
   const handleConfirmScore = () => {
     if (!isAuthenticated) return;
+    const trimmedNotes = tastingNotes.trim();
+    setTastingNotes(trimmedNotes);
     onUpdateRating(day, activeTesterId, {
       score: sliderScore,
-      notes: tastingNotes,
+      notes: trimmedNotes,
       flavorTags: selectedTags,
       ratedAt: new Date().toISOString(),
     });
@@ -141,7 +143,7 @@ export const DayView: React.FC<DayViewProps> = ({
     if (userHasRated && savedScore !== undefined) {
       onUpdateRating(day, activeTesterId, {
         score: savedScore,
-        notes: tastingNotes,
+        notes: tastingNotes.trim(),
         flavorTags: nextTags,
         ratedAt: new Date().toISOString(),
       });
@@ -150,12 +152,16 @@ export const DayView: React.FC<DayViewProps> = ({
 
   const handleNotesBlur = () => {
     isEditingNotesRef.current = false;
+    const trimmedNotes = tastingNotes.trim();
+    if (trimmedNotes !== tastingNotes) {
+      setTastingNotes(trimmedNotes);
+    }
     if (!isAuthenticated) return;
     // Only auto-persist notes if the user has already confirmed a score for this day
     if (userHasRated && savedScore !== undefined) {
       onUpdateRating(day, activeTesterId, {
         score: savedScore,
-        notes: tastingNotes,
+        notes: trimmedNotes,
         flavorTags: selectedTags,
         ratedAt: new Date().toISOString(),
       });
@@ -505,16 +511,16 @@ export const DayView: React.FC<DayViewProps> = ({
                 return (
                   <div
                     key={tester.id}
-                    className="flex items-center justify-between p-3.5 rounded-xl bg-slate-950/50 border border-slate-800/80"
+                    className="flex items-start justify-between gap-3 p-3.5 rounded-xl bg-slate-950/50 border border-slate-800/80"
                   >
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
                       <span
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-slate-950"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-slate-950 mt-0.5"
                         style={{ backgroundColor: tester.avatarColor }}
                       >
                         {tester.shortName}
                       </span>
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <div className="font-semibold text-sm text-slate-200 flex items-center gap-2">
                           <span>{tester.name}</span>
                           {tester.id === activeTesterId && (
@@ -523,13 +529,13 @@ export const DayView: React.FC<DayViewProps> = ({
                             </span>
                           )}
                         </div>
-                        {userHasRated && rating?.notes && (
-                          <div className="text-xs text-slate-400 italic mt-0.5 line-clamp-1">
-                            "{rating.notes}"
+                        {userHasRated && rating?.notes?.trim() && (
+                          <div className="text-xs text-slate-300 italic mt-1 whitespace-pre-wrap break-words leading-relaxed">
+                            {rating.notes.trim()}
                           </div>
                         )}
                         {userHasRated && rating?.flavorTags && rating.flavorTags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 mt-1">
+                          <div className="flex flex-wrap gap-1 mt-1.5">
                             {rating.flavorTags.slice(0, 3).map((tag) => (
                               <span
                                 key={tag}
@@ -548,7 +554,7 @@ export const DayView: React.FC<DayViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="text-right">
+                    <div className="text-right shrink-0">
                       {hasRated ? (
                         userHasRated ? (
                           <div className="flex items-baseline gap-1">
