@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Calendar,
   Award,
@@ -9,7 +10,8 @@ import {
 import { TesterId } from '../types.ts';
 import { TESTERS } from '../data/initialBeers.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
-import { PushNotificationsButton } from './PushNotificationsButton.tsx';
+import { PushNotificationsSection } from './PushNotificationsSection.tsx';
+import { usePushNotifications } from '../hooks/usePushNotifications.ts';
 
 interface HeaderProps {
   currentView: 'calendar' | 'day' | 'leaderboard';
@@ -28,19 +30,25 @@ export const Header: React.FC<HeaderProps> = ({
   selectedDay,
   onSignOut,
 }) => {
-  const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
+  const [isProfileDialogOpen, setIsProfileDialogOpen] = useState(false);
   const activeTester = TESTERS.find((t) => t.id === activeTesterId) || TESTERS[0];
+  const push = usePushNotifications(activeUserUid, activeTesterId);
 
   useEffect(() => {
-    if (!isLogoutDialogOpen) return;
+    if (!isProfileDialogOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsLogoutDialogOpen(false);
+        setIsProfileDialogOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isLogoutDialogOpen]);
+  }, [isProfileDialogOpen]);
+
+  const handleOpenProfile = () => {
+    push.clearMessages();
+    setIsProfileDialogOpen(true);
+  };
 
   return (
     <>
@@ -96,18 +104,13 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           </nav>
 
-          {/* Zone 3: Push Notifications + Install PWA Button + Locked Profile Button */}
+          {/* Zone 3: Install PWA Button + Profile Button (opens profile, notification settings & sign-out) */}
           <div className="flex items-center justify-end gap-2">
-            <PushNotificationsButton
-              uid={activeUserUid}
-              testerId={activeTesterId}
-              selectedDay={selectedDay}
-            />
             <PWAInstallButton compact />
             <button
               type="button"
-              onClick={() => setIsLogoutDialogOpen(true)}
-              title={`Inloggad som ${activeTester.name}. Klicka för att logga ut.`}
+              onClick={handleOpenProfile}
+              title={`Inloggad som ${activeTester.name}. Klicka för profil, notiser och utloggning.`}
               className="flex items-center gap-2 rounded-xl bg-slate-900/90 px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-200 border border-slate-700/80 hover:border-amber-500/50 hover:bg-slate-800 transition-all shadow-sm whitespace-nowrap shrink-0"
             >
               <span
@@ -157,72 +160,79 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
       </header>
 
-      {/* Logout Confirmation Dialog */}
-      {isLogoutDialogOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
-          onClick={() => setIsLogoutDialogOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="logout-dialog-title"
-        >
+      {/* Unified Profile, Push Notifications & Sign-Out Modal */}
+      {isProfileDialogOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="relative w-full max-w-sm rounded-3xl bg-[#14201c] p-6 border border-amber-950/60 shadow-2xl text-slate-200"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto"
+            onClick={() => setIsProfileDialogOpen(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="profile-dialog-title"
           >
-            <button
-              type="button"
-              onClick={() => setIsLogoutDialogOpen(false)}
-              className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-              aria-label="Stäng"
+            <div
+              className="relative w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-3xl bg-[#14201c] p-6 border border-amber-950/60 shadow-2xl text-slate-200 my-auto"
+              onClick={(e) => e.stopPropagation()}
             >
-              <X className="w-4 h-4" />
-            </button>
-
-            <div className="flex items-center gap-3 mb-4">
-              <span
-                className="flex h-10 w-10 items-center justify-center rounded-full text-sm font-bold text-slate-950 shrink-0 shadow-sm"
-                style={{ backgroundColor: activeTester.avatarColor }}
+              <button
+                type="button"
+                onClick={() => setIsProfileDialogOpen(false)}
+                className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                aria-label="Stäng"
               >
-                {activeTester.shortName}
-              </span>
-              <div>
-                <h2 id="logout-dialog-title" className="text-lg font-bold text-white font-cinzel">
-                  Vill du logga ut?
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Inloggad som {activeTester.name}
-                </p>
+                <X className="w-4 h-4" />
+              </button>
+
+              <div className="flex items-center gap-3 mb-5 pr-8">
+                <span
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-sm font-bold text-slate-950 shrink-0 shadow-sm"
+                  style={{ backgroundColor: activeTester.avatarColor }}
+                >
+                  {activeTester.shortName}
+                </span>
+                <div>
+                  <h2 id="profile-dialog-title" className="text-lg font-bold text-white font-cinzel">
+                    {activeTester.name}
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Inloggad profil &amp; inställningar
+                  </p>
+                </div>
+              </div>
+
+              <PushNotificationsSection push={push} selectedDay={selectedDay} />
+
+              <div className="border-t border-slate-800/80 my-5" />
+
+              <p className="text-xs text-slate-400 mb-4 leading-relaxed">
+                För att sätta betyg med en annan profil behöver du logga ut och logga in på nytt.
+              </p>
+
+              <div className="flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsProfileDialogOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700/80 hover:bg-slate-800 hover:text-white transition-colors"
+                >
+                  Stäng
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsProfileDialogOpen(false);
+                    onSignOut();
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-red-600 text-white hover:bg-red-500 transition-colors shadow-md"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Logga ut</span>
+                </button>
               </div>
             </div>
-
-            <p className="text-sm text-slate-300 mb-6 leading-relaxed">
-              För att sätta betyg med en annan profil behöver du logga ut och logga in på nytt.
-            </p>
-
-            <div className="flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setIsLogoutDialogOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700/80 hover:bg-slate-800 hover:text-white transition-colors"
-              >
-                Avbryt
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsLogoutDialogOpen(false);
-                  onSignOut();
-                }}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-red-600 text-white hover:bg-red-500 transition-colors shadow-md"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Logga ut</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </>
   );
 };

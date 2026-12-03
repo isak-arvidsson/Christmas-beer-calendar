@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import webpush from 'web-push';
+import { sendNotification, setVapidDetails } from 'web-push';
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 
 const CALENDAR_ID = 'julol-2026';
@@ -287,7 +287,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return sendJson(res, 400, { error: 'Invalid day (must be integer 1–24)' });
   }
 
-  webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+  setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
 
   let allSubscriptions: StoredSubscription[];
   try {
@@ -302,12 +302,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       ? allSubscriptions.filter((sub) => sub.uid === caller.uid)
       : allSubscriptions.filter((sub) => sub.uid !== caller.uid);
 
-  if (targets.length === 0) {
-    return sendJson(res, 200, { sent: 0, failed: 0, expired: 0, totalTargets: 0 });
-  }
-
   const testerName = getDisplayNameFromEmail(caller.email);
   const targetDay = day ?? 1;
+
+  if (targets.length === 0) {
+    console.info(
+      `[push] mode=${mode} by=${testerName} day=${targetDay} targets=0 sent=0 failed=0 expired=0`
+    );
+    return sendJson(res, 200, { sent: 0, failed: 0, expired: 0, totalTargets: 0 });
+  }
 
   const notificationPayload =
     mode === 'test'
@@ -333,7 +336,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   await Promise.allSettled(
     targets.map(async (sub) => {
       try {
-        await webpush.sendNotification(
+        await sendNotification(
           {
             endpoint: sub.endpoint,
             keys: {
@@ -357,9 +360,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
         } else {
           failed += 1;
+          console.error(
+            `[push] delivery failed status=${statusCode || 'unknown'}`,
+            err instanceof Error ? err.message : ''
+          );
         }
       }
     })
+  );
+
+  console.info(
+    `[push] mode=${mode} by=${testerName} day=${targetDay} targets=${targets.length} sent=${sent} failed=${failed} expired=${expired}`
   );
 
   return sendJson(res, 200, {
