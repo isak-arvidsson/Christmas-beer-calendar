@@ -7,9 +7,11 @@ import {
   MapPin,
   Trash2,
   X,
+  Check,
+  RotateCcw,
 } from 'lucide-react';
 import { BeerDay, DayRatings, TesterId, UserRating } from '../types.ts';
-import { TESTERS, FLAVOR_TAGS } from '../data/initialBeers.ts';
+import { TESTERS } from '../data/initialBeers.ts';
 import { BeerBottleIllustration } from './BeerBottleIllustration.tsx';
 import { RatingSlider } from './RatingSlider.tsx';
 import { computeDayRatingStats, getScoreStyle } from '../utils/colors.ts';
@@ -47,30 +49,33 @@ export const DayView: React.FC<DayViewProps> = ({
   const userCurrentRating = ratings[activeTesterId];
   const userHasRated = userCurrentRating !== undefined && typeof userCurrentRating.score === 'number';
 
-  // Local state for immediate slider responsiveness
+  // Local state for immediate slider & notes responsiveness
   const [sliderScore, setSliderScore] = useState<number>(userCurrentRating?.score ?? 7.0);
   const [tastingNotes, setTastingNotes] = useState<string>(userCurrentRating?.notes ?? '');
-  const [selectedTags, setSelectedTags] = useState<string[]>(userCurrentRating?.flavorTags ?? []);
   const [hasSavedFeedback, setHasSavedFeedback] = useState<boolean>(false);
+  const [hasSavedNotesFeedback, setHasSavedNotesFeedback] = useState<boolean>(false);
   const [isClearDialogOpen, setIsClearDialogOpen] = useState<boolean>(false);
   const [isClearing, setIsClearing] = useState<boolean>(false);
-  const isEditingNotesRef = React.useRef<boolean>(false);
 
   const savedScore = userHasRated ? userCurrentRating.score : undefined;
-  const savedRatedAt = userCurrentRating?.ratedAt;
+  const savedNotes = (userCurrentRating?.notes ?? '').trim();
   const hasPendingScoreChange =
     savedScore !== undefined && Math.abs(sliderScore - savedScore) > 0.001;
+  const hasPendingNotesChange = tastingNotes.trim() !== savedNotes;
 
-  // Sync local state only when day, active tester, or the active tester's own saved rating changes
+  // Sync slider score when day, active tester, or saved score changes
   useEffect(() => {
-    const existing = ratings[activeTesterId];
-    setSliderScore(existing?.score ?? 7.0);
-    setSelectedTags(existing?.flavorTags ?? []);
-    if (!isEditingNotesRef.current) {
-      setTastingNotes(existing?.notes ?? '');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [day, activeTesterId, savedScore, savedRatedAt]);
+    setSliderScore(savedScore ?? 7.0);
+  }, [day, activeTesterId, savedScore]);
+
+  // Sync tasting notes when switching day/tester or when the saved note changes in Firestore
+  useEffect(() => {
+    setTastingNotes(savedNotes);
+  }, [day, activeTesterId, savedNotes]);
+
+  useEffect(() => {
+    setHasSavedNotesFeedback(false);
+  }, [day, activeTesterId]);
 
   // Close clear dialog when switching day or pressing Escape
   useEffect(() => {
@@ -95,7 +100,6 @@ export const DayView: React.FC<DayViewProps> = ({
       await onClearRating(day, activeTesterId);
       setSliderScore(7.0);
       setTastingNotes('');
-      setSelectedTags([]);
       setIsClearDialogOpen(false);
     } finally {
       setIsClearing(false);
@@ -111,15 +115,13 @@ export const DayView: React.FC<DayViewProps> = ({
     setSliderScore(newScore);
   };
 
-  // Persist the staged score (along with current tags & notes) when explicitly confirmed
+  // Persist the staged score when explicitly confirmed (keeps existing saved comment untouched)
   const handleConfirmScore = () => {
     if (!isAuthenticated) return;
-    const trimmedNotes = tastingNotes.trim();
-    setTastingNotes(trimmedNotes);
     onUpdateRating(day, activeTesterId, {
       score: sliderScore,
-      notes: trimmedNotes,
-      flavorTags: selectedTags,
+      notes: savedNotes,
+      flavorTags: [],
       ratedAt: new Date().toISOString(),
     });
     setHasSavedFeedback(true);
@@ -133,39 +135,23 @@ export const DayView: React.FC<DayViewProps> = ({
     }
   };
 
-  const handleToggleTag = (tag: string) => {
-    if (!isAuthenticated) return;
-    const nextTags = selectedTags.includes(tag)
-      ? selectedTags.filter((t) => t !== tag)
-      : [...selectedTags, tag];
-    setSelectedTags(nextTags);
-    // Only auto-persist tags if the user has already confirmed a score for this day
-    if (userHasRated && savedScore !== undefined) {
-      onUpdateRating(day, activeTesterId, {
-        score: savedScore,
-        notes: tastingNotes.trim(),
-        flavorTags: nextTags,
-        ratedAt: new Date().toISOString(),
-      });
-    }
+  // Actively save the user's trimmed comment only when clicking the Save button
+  const handleSaveNotes = () => {
+    if (!isAuthenticated || !userHasRated || savedScore === undefined) return;
+    const trimmedNotes = tastingNotes.trim();
+    setTastingNotes(trimmedNotes);
+    onUpdateRating(day, activeTesterId, {
+      score: savedScore,
+      notes: trimmedNotes,
+      flavorTags: [],
+      ratedAt: new Date().toISOString(),
+    });
+    setHasSavedNotesFeedback(true);
+    setTimeout(() => setHasSavedNotesFeedback(false), 1800);
   };
 
-  const handleNotesBlur = () => {
-    isEditingNotesRef.current = false;
-    const trimmedNotes = tastingNotes.trim();
-    if (trimmedNotes !== tastingNotes) {
-      setTastingNotes(trimmedNotes);
-    }
-    if (!isAuthenticated) return;
-    // Only auto-persist notes if the user has already confirmed a score for this day
-    if (userHasRated && savedScore !== undefined) {
-      onUpdateRating(day, activeTesterId, {
-        score: savedScore,
-        notes: trimmedNotes,
-        flavorTags: selectedTags,
-        ratedAt: new Date().toISOString(),
-      });
-    }
+  const handleCancelNotes = () => {
+    setTastingNotes(savedNotes);
   };
 
   return (
@@ -427,51 +413,50 @@ export const DayView: React.FC<DayViewProps> = ({
               isSaving={savingState === 'saving'}
             />
 
-            {/* Optional Flavor Tags (As requested in user questionnaire) */}
+            {/* Personal Tasting Notes Card */}
             <div className="rounded-2xl bg-[#14201c] p-5 border border-amber-950/40">
-              <div className="text-xs font-medium uppercase tracking-wider text-slate-400 mb-3 flex items-center justify-between">
-                <span>Smaknoteringar & Karaktär (Valfritt)</span>
-                <span className="text-[11px] text-slate-500 lowercase">
-                  {selectedTags.length} valda
-                </span>
+              <div className="text-xs font-medium uppercase tracking-wider text-slate-400 mb-3 flex items-center justify-between gap-2">
+                <span>Anteckningar & Kommentar (Valfritt)</span>
+                {hasSavedNotesFeedback && !hasPendingNotesChange && (
+                  <span className="text-[11px] font-medium normal-case text-emerald-400">
+                    Kommentar sparad
+                  </span>
+                )}
               </div>
 
-              <div className="flex flex-wrap gap-2">
-                {FLAVOR_TAGS.map((tag) => {
-                  const isSelected = selectedTags.includes(tag);
-                  return (
+              <textarea
+                rows={3}
+                disabled={!isAuthenticated}
+                maxLength={1000}
+                placeholder={`Skriv ${activeTester.name}s tankar om doft, skum, sötma eller julbordsmatchning...`}
+                value={tastingNotes}
+                onChange={(e) => setTastingNotes(e.target.value)}
+                className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500/50 disabled:opacity-50 disabled:cursor-not-allowed"
+              />
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 ml-auto">
+                  {userHasRated && hasPendingNotesChange && (
                     <button
-                      key={tag}
                       type="button"
-                      disabled={!isAuthenticated}
-                      onClick={() => handleToggleTag(tag)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
-                        isSelected
-                          ? 'bg-amber-500 text-slate-950 font-semibold shadow-sm'
-                          : 'bg-slate-900/80 text-slate-300 hover:bg-slate-800 hover:text-white border border-slate-800'
-                      }`}
+                      onClick={handleCancelNotes}
+                      disabled={savingState === 'saving'}
+                      className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700/80 hover:bg-slate-800 hover:text-white transition-colors disabled:opacity-50"
                     >
-                      {tag}
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Ångra</span>
                     </button>
-                  );
-                })}
-              </div>
-
-              {/* Personal Tasting Notes Text Input */}
-              <div className="mt-4">
-                <textarea
-                  rows={2}
-                  disabled={!isAuthenticated}
-                  maxLength={1000}
-                  placeholder={`Skriv ${activeTester.name}s tankar om doft, skum, sötma eller julbordsmatchning...`}
-                  value={tastingNotes}
-                  onFocus={() => {
-                    isEditingNotesRef.current = true;
-                  }}
-                  onChange={(e) => setTastingNotes(e.target.value)}
-                  onBlur={handleNotesBlur}
-                  className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500/50 disabled:opacity-50 disabled:cursor-not-allowed"
-                />
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSaveNotes}
+                    disabled={!isAuthenticated || !userHasRated || !hasPendingNotesChange || savingState === 'saving'}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                    <span>Spara kommentar</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -532,23 +517,6 @@ export const DayView: React.FC<DayViewProps> = ({
                         {userHasRated && rating?.notes?.trim() && (
                           <div className="text-xs text-slate-300 italic mt-1 whitespace-pre-wrap break-words leading-relaxed">
                             {rating.notes.trim()}
-                          </div>
-                        )}
-                        {userHasRated && rating?.flavorTags && rating.flavorTags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 mt-1.5">
-                            {rating.flavorTags.slice(0, 3).map((tag) => (
-                              <span
-                                key={tag}
-                                className="text-[10px] text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800"
-                              >
-                                {tag}
-                              </span>
-                            ))}
-                            {rating.flavorTags.length > 3 && (
-                              <span className="text-[10px] text-slate-500">
-                                +{rating.flavorTags.length - 3}
-                              </span>
-                            )}
                           </div>
                         )}
                       </div>
@@ -619,7 +587,7 @@ export const DayView: React.FC<DayViewProps> = ({
             </div>
 
             <p className="text-sm text-slate-300 mb-6 leading-relaxed">
-              Ditt betyg ({userCurrentRating?.score.toFixed(1)}/10), smaknoteringar och kommentarer för den här dagen tas bort från databasen.
+              Ditt betyg ({userCurrentRating?.score.toFixed(1)}/10) och din kommentar för den här dagen tas bort från databasen.
             </p>
 
             <div className="flex items-center justify-end gap-2.5">
