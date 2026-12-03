@@ -199,6 +199,7 @@ export function subscribeToRatings(
 
 /**
  * Persist a single tester's rating for a given day to Firestore.
+ * Returns { created: true } only when a brand-new rating document is created.
  * Enforces payload boundaries matching firebase-blueprint.json & firestore.rules.
  */
 export async function saveRatingToFirestore(
@@ -206,7 +207,7 @@ export async function saveRatingToFirestore(
   testerId: TesterId,
   rating: UserRating,
   uid: string
-): Promise<void> {
+): Promise<{ created: boolean }> {
   const safeDay = Math.min(24, Math.max(1, Math.round(day)));
   if (!isValidTesterId(testerId)) {
     throw new Error(`Invalid tester ID: ${testerId}`);
@@ -233,6 +234,7 @@ export async function saveRatingToFirestore(
         updatedByUid: uid,
         updatedAt: serverTimestamp(),
       });
+      return { created: false };
     } else {
       await setDoc(docRef, {
         calendarId: CALENDAR_ID,
@@ -245,9 +247,129 @@ export async function saveRatingToFirestore(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      return { created: true };
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, pathForWrite);
+  }
+}
+
+export async function getCurrentUserIdToken(): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken();
+  } catch {
+    return null;
+  }
+}
+
+async function computeSubscriptionDocId(uid: string, endpoint: string): Promise<string> {
+  const safeUid = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const data = new TextEncoder().encode(endpoint);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    const hex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 24);
+    return `${safeUid}_${hex}`;
+  }
+  // Fallback deterministic hash if SubtleCrypto is unavailable
+  let hash = 2166136261;
+  for (let i = 0; i < endpoint.length; i++) {
+    hash ^= endpoint.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${safeUid}_${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export interface PushSubscriptionPayload {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+/**
+ * Save or update the current device's Web Push subscription in Firestore.
+ */
+export async function savePushSubscriptionToFirestore(
+  uid: string,
+  testerId: TesterId,
+  sub: PushSubscriptionPayload
+): Promise<string> {
+  if (!isValidTesterId(testerId)) {
+    throw new Error(`Invalid tester ID: ${testerId}`);
+  }
+  const safeEndpoint = sub.endpoint.trim();
+  const safeP256dh = sub.p256dh.trim();
+  const safeAuth = sub.auth.trim();
+  if (!safeEndpoint.startsWith('https://') || safeEndpoint.length > 2048) {
+    throw new Error('Invalid push subscription endpoint');
+  }
+  if (safeP256dh.length < 10 || safeP256dh.length > 256 || safeAuth.length < 10 || safeAuth.length > 256) {
+    throw new Error('Invalid push subscription keys');
+  }
+
+  const docId = await computeSubscriptionDocId(uid, safeEndpoint);
+  const docRef = doc(db, 'pushSubscriptions', docId);
+  const pathForWrite = `pushSubscriptions/${docId}`;
+  const safeUserAgent = (typeof navigator !== 'undefined' ? navigator.userAgent : '').slice(0, 250);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, {
+        testerId,
+        endpoint: safeEndpoint,
+        p256dh: safeP256dh,
+        auth: safeAuth,
+        userAgent: safeUserAgent,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        calendarId: CALENDAR_ID,
+        uid,
+        testerId,
+        endpoint: safeEndpoint,
+        p256dh: safeP256dh,
+        auth: safeAuth,
+        userAgent: safeUserAgent,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return docId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, pathForWrite);
+  }
+}
+
+/**
+ * Remove the current device's Web Push subscription from Firestore.
+ */
+export async function deletePushSubscriptionFromFirestore(
+  uid: string,
+  endpoint: string
+): Promise<void> {
+  const safeEndpoint = endpoint.trim();
+  if (!safeEndpoint) return;
+
+  const docId = await computeSubscriptionDocId(uid, safeEndpoint);
+  const docRef = doc(db, 'pushSubscriptions', docId);
+  const pathForDelete = `pushSubscriptions/${docId}`;
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (!existingSnap.exists()) {
+      return;
+    }
+    if (existingSnap.data()?.uid === uid) {
+      await deleteDoc(docRef);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, pathForDelete);
   }
 }
 

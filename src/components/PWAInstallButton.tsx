@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, Share, PlusSquare, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 
@@ -52,18 +53,20 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
           <span className={compact ? 'hidden sm:inline' : ''}>Installera</span>
         </button>
 
-        {showIOSGuide && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
-            onClick={() => setShowIOSGuide(false)}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ios-install-dialog-title"
-          >
+        {showIOSGuide &&
+          typeof document !== 'undefined' &&
+          createPortal(
             <div
-              className="relative w-full max-w-sm rounded-3xl bg-[#14201c] p-6 border border-amber-950/60 shadow-2xl text-slate-200"
-              onClick={(e) => e.stopPropagation()}
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto"
+              onClick={() => setShowIOSGuide(false)}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="ios-install-dialog-title"
             >
+              <div
+                className="relative w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-3xl bg-[#14201c] p-6 border border-amber-950/60 shadow-2xl text-slate-200 my-auto"
+                onClick={(e) => e.stopPropagation()}
+              >
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
@@ -121,9 +124,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
               >
                 Uppfattat
               </button>
-            </div>
-          </div>
-        )}
+              </div>
+            </div>,
+            document.body
+          )}
       </>
     );
   }

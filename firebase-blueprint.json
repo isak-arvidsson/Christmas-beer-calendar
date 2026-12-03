@@ -68,6 +68,61 @@
         }
       },
       "required": ["selectedTesterId", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "Web Push Subscription",
+      "description": "A user's browser/PWA Web Push subscription for receiving spoiler-free rating notifications.",
+      "type": "object",
+      "properties": {
+        "calendarId": {
+          "type": "string",
+          "description": "Shared calendar identifier",
+          "pattern": "^julol-2026$",
+          "maxLength": 32
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the subscription owner"
+        },
+        "testerId": {
+          "type": "string",
+          "enum": ["emil", "gustav", "hanna", "ingrid", "isak", "louise", "ludwig"],
+          "description": "Profile ID of the subscriber"
+        },
+        "endpoint": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https://.+",
+          "description": "HTTPS push service endpoint URL"
+        },
+        "p256dh": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Web Push client public key (base64url)"
+        },
+        "auth": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Web Push client authentication secret (base64url)"
+        },
+        "userAgent": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional truncated browser user-agent for device identification"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp"
+        }
+      },
+      "required": ["calendarId", "uid", "testerId", "endpoint", "p256dh", "auth", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -78,6 +133,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private per-user preferences keyed by Firebase Auth UID."
+    },
+    "/pushSubscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Per-device Web Push subscriptions keyed by {uid}_{deviceHash}."
     }
   }
 }

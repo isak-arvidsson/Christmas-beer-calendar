@@ -11,6 +11,7 @@ import { LoginScreen } from './components/LoginScreen.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import {
   deleteRatingFromFirestore,
+  getCurrentUserIdToken,
   inferTesterIdFromEmail,
   isValidTesterId,
   loadUserProfilePreference,
@@ -45,8 +46,38 @@ function getTodayHatchDay(): number {
   return 1;
 }
 
+function getDayFromUrl(): number | null {
+  if (typeof window === 'undefined') return null;
+  const raw = new URLSearchParams(window.location.search).get('day');
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 24) {
+    return parsed;
+  }
+  return null;
+}
+
+async function triggerFirstRatingNotification(day: number): Promise<void> {
+  try {
+    const idToken = await getCurrentUserIdToken();
+    if (!idToken) return;
+    await fetch('/api/notify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ mode: 'rating', day }),
+    });
+  } catch {
+    // Non-blocking: push failures must never disrupt rating persistence
+  }
+}
+
 export default function App() {
-  const [selectedDay, setSelectedDay] = useState<number>(getTodayHatchDay);
+  const [selectedDay, setSelectedDay] = useState<number>(
+    () => getDayFromUrl() ?? getTodayHatchDay()
+  );
   const [currentView, setCurrentView] = useState<'calendar' | 'day' | 'leaderboard'>('day');
 
   // Firebase Auth & Shared Database state
@@ -81,13 +112,39 @@ export default function App() {
   const activeWritesCountRef = useRef<number>(0);
   const savedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Remove any legacy locally cached ratings from previous versions
+  // Remove any legacy locally cached ratings and clean deep-link ?day= query param
   useEffect(() => {
     try {
       localStorage.removeItem(LEGACY_RATINGS_STORAGE_KEY);
     } catch {
       // Ignore storage errors
     }
+
+    if (typeof window !== 'undefined' && getDayFromUrl() !== null) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('day');
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, []);
+
+  // Handle Service Worker notification click deep-links when app is already open
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; day?: unknown } | null;
+      if (data?.type === 'OPEN_DAY') {
+        const dayNum = Number(data.day);
+        if (Number.isInteger(dayNum) && dayNum >= 1 && dayNum <= 24) {
+          setSelectedDay(dayNum);
+          setCurrentView('day');
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleMessage);
+    };
   }, []);
 
   // Subscribe to Firebase Auth and lock activeTesterId to the signed-in user
@@ -259,12 +316,15 @@ export default function App() {
 
       activeWritesCountRef.current += 1;
       try {
-        await saveRatingToFirestore(
+        const { created } = await saveRatingToFirestore(
           latestPayload.day,
           latestPayload.testerId,
           latestPayload.userRating,
           uid
         );
+        if (created) {
+          void triggerFirstRatingNotification(latestPayload.day);
+        }
         if (pendingPayloadsRef.current[writeKey] === latestPayload) {
           delete pendingPayloadsRef.current[writeKey];
         }
@@ -393,6 +453,8 @@ export default function App() {
         currentView={currentView}
         onNavigate={handleNavigate}
         activeTesterId={activeTesterId}
+        activeUserUid={authUser.uid}
+        selectedDay={selectedDay}
         onSignOut={handleSignOut}
       />
 

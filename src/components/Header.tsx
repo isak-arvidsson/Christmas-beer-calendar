@@ -9,11 +9,14 @@ import {
 import { TesterId } from '../types.ts';
 import { TESTERS } from '../data/initialBeers.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { PushNotificationsButton } from './PushNotificationsButton.tsx';
 
 interface HeaderProps {
   currentView: 'calendar' | 'day' | 'leaderboard';
   onNavigate: (view: 'calendar' | 'day' | 'leaderboard') => void;
   activeTesterId: TesterId;
+  activeUserUid: string;
+  selectedDay: number;
   onSignOut: () => void;
 }
 
@@ -21,6 +24,8 @@ export const Header: React.FC<HeaderProps> = ({
   currentView,
   onNavigate,
   activeTesterId,
+  activeUserUid,
+  selectedDay,
   onSignOut,
 }) => {
   const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
@@ -91,8 +96,13 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           </nav>
 
-          {/* Zone 3: Install PWA Button + Locked Profile Button (opens logout confirmation dialog) */}
+          {/* Zone 3: Push Notifications + Install PWA Button + Locked Profile Button */}
           <div className="flex items-center justify-end gap-2">
+            <PushNotificationsButton
+              uid={activeUserUid}
+              testerId={activeTesterId}
+              selectedDay={selectedDay}
+            />
             <PWAInstallButton compact />
             <button
               type="button"

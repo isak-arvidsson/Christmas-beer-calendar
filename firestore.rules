@@ -74,6 +74,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPushSubscription(data) {
+      return data.keys().hasAll(['calendarId', 'uid', 'testerId', 'endpoint', 'p256dh', 'auth', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['calendarId', 'uid', 'testerId', 'endpoint', 'p256dh', 'auth', 'userAgent', 'createdAt', 'updatedAt'])
+        && data.calendarId is string
+        && data.calendarId.size() <= 32
+        && data.calendarId == 'julol-2026'
+        && data.uid is string
+        && data.uid.size() <= 128
+        && data.uid == request.auth.uid
+        && isValidTesterId(data.testerId)
+        && data.endpoint is string
+        && data.endpoint.size() >= 10 && data.endpoint.size() <= 2048
+        && data.endpoint.matches('^https://.+')
+        && data.p256dh is string
+        && data.p256dh.size() >= 10 && data.p256dh.size() <= 256
+        && data.auth is string
+        && data.auth.size() >= 10 && data.auth.size() <= 256
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 256))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Shared Christmas beer ratings (joint source of truth)
     match /ratings/{ratingId} {
       allow get: if isAllowedMember() && isValidId(ratingId) && (resource == null || existing().calendarId == 'julol-2026');
@@ -119,6 +141,36 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['selectedTesterId', 'updatedAt']);
 
       allow delete: if false;
+    }
+
+    // Per-device Web Push subscriptions for calendar members
+    match /pushSubscriptions/{subscriptionId} {
+      allow get: if isAllowedMember()
+        && isValidId(subscriptionId)
+        && (resource == null || existing().calendarId == 'julol-2026');
+      allow list: if isAllowedMember() && resource.data.calendarId == 'julol-2026';
+
+      allow create: if isAllowedMember()
+        && isValidId(subscriptionId)
+        && isValidPushSubscription(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAllowedMember()
+        && isValidId(subscriptionId)
+        && isValidPushSubscription(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().calendarId == existing().calendarId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['testerId', 'endpoint', 'p256dh', 'auth', 'userAgent', 'updatedAt']);
+
+      allow delete: if isAllowedMember()
+        && isValidId(subscriptionId)
+        && existing().calendarId == 'julol-2026'
+        && existing().uid == request.auth.uid;
     }
   }
 }
