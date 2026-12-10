@@ -11,10 +11,12 @@ import { LoginScreen } from './components/LoginScreen.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import {
   deleteRatingFromFirestore,
+  deleteRatingImageFromFirestore,
   getCurrentUserIdToken,
   inferTesterIdFromEmail,
   isValidTesterId,
   loadUserProfilePreference,
+  saveRatingImageToFirestore,
   saveRatingToFirestore,
   saveUserProfilePreference,
   signInWithUsernameAndPassword,
@@ -354,6 +356,76 @@ export default function App() {
     }, 300);
   };
 
+  // Actively save tasting notes and optional attached photo together (uploads photo before flipping hasImage)
+  const handleSaveNotesAndImage = async (
+    day: number,
+    testerId: TesterId,
+    userRating: UserRating,
+    imageAction: { type: 'none' } | { type: 'set'; dataUrl: string } | { type: 'remove' }
+  ): Promise<boolean> => {
+    if (!authUser || testerId !== activeTesterId) return false;
+
+    const writeKey = `${day}_${testerId}`;
+    if (pendingTimersRef.current[writeKey]) {
+      clearTimeout(pendingTimersRef.current[writeKey]);
+      delete pendingTimersRef.current[writeKey];
+    }
+    delete pendingPayloadsRef.current[writeKey];
+
+    setSavingState('saving');
+    if (savedResetTimerRef.current) {
+      clearTimeout(savedResetTimerRef.current);
+      savedResetTimerRef.current = null;
+    }
+
+    const uid = authUser.uid;
+    const nextHasImage =
+      imageAction.type === 'set'
+        ? true
+        : imageAction.type === 'remove'
+        ? false
+        : Boolean(userRating.hasImage);
+    const nextRating: UserRating = {
+      ...userRating,
+      hasImage: nextHasImage,
+    };
+
+    activeWritesCountRef.current += 1;
+    try {
+      if (imageAction.type === 'set') {
+        await saveRatingImageToFirestore(day, testerId, imageAction.dataUrl, uid);
+      }
+
+      await saveRatingToFirestore(day, testerId, nextRating, uid);
+
+      if (imageAction.type === 'remove') {
+        await deleteRatingImageFromFirestore(day, testerId).catch(() => {});
+      }
+
+      setRatings((prev) => ({
+        ...prev,
+        [day]: {
+          ...(prev[day] || {}),
+          [testerId]: nextRating,
+        },
+      }));
+      setDbError(null);
+      activeWritesCountRef.current = Math.max(0, activeWritesCountRef.current - 1);
+      if (activeWritesCountRef.current === 0 && Object.keys(pendingTimersRef.current).length === 0) {
+        setSavingState('saved');
+        savedResetTimerRef.current = setTimeout(() => {
+          setSavingState('idle');
+        }, 2000);
+      }
+      return true;
+    } catch (err) {
+      activeWritesCountRef.current = Math.max(0, activeWritesCountRef.current - 1);
+      setSavingState('error');
+      setDbError(formatDatabaseError(err));
+      return false;
+    }
+  };
+
   // Clear the active tester's rating for a specific day in Firestore
   const handleClearRating = async (day: number, testerId: TesterId) => {
     if (!authUser || testerId !== activeTesterId) return;
@@ -499,6 +571,7 @@ export default function App() {
             ratings={currentDayRatings}
             activeTesterId={activeTesterId}
             onUpdateRating={handleUpdateRating}
+            onSaveNotesAndImage={handleSaveNotesAndImage}
             onClearRating={handleClearRating}
             onNavigateDay={(day) => setSelectedDay(day)}
             isAuthenticated={Boolean(authUser)}

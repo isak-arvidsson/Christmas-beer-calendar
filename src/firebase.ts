@@ -180,6 +180,7 @@ export function subscribeToRatings(
             flavorTags: Array.isArray(data.flavorTags)
               ? data.flavorTags.filter((t): t is string => typeof t === 'string')
               : [],
+            hasImage: data.hasImage === true,
             ratedAt: updatedAtIso,
             updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : undefined,
           };
@@ -223,6 +224,7 @@ export async function saveRatingToFirestore(
     .filter((t): t is string => typeof t === 'string' && t.length > 0)
     .slice(0, 20)
     .map((t) => t.slice(0, 64));
+  const safeHasImage = rating.hasImage === true;
 
   try {
     const existingSnap = await getDoc(docRef);
@@ -231,6 +233,7 @@ export async function saveRatingToFirestore(
         score: safeScore,
         notes: safeNotes,
         flavorTags: safeTags,
+        hasImage: safeHasImage,
         updatedByUid: uid,
         updatedAt: serverTimestamp(),
       });
@@ -243,6 +246,7 @@ export async function saveRatingToFirestore(
         score: safeScore,
         notes: safeNotes,
         flavorTags: safeTags,
+        hasImage: safeHasImage,
         updatedByUid: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -251,6 +255,114 @@ export async function saveRatingToFirestore(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, pathForWrite);
+  }
+}
+
+const VALID_IMAGE_DATA_URL_REGEX = /^data:image\/(jpeg|png|webp);base64,.+/;
+const MAX_IMAGE_DATA_URL_LENGTH = 450000;
+
+/**
+ * Load a rating's attached photo on demand from /ratingImages/{day}_{testerId}.
+ */
+export async function loadRatingImageFromFirestore(
+  day: number,
+  testerId: TesterId
+): Promise<string | null> {
+  const safeDay = Math.min(24, Math.max(1, Math.round(day)));
+  if (!isValidTesterId(testerId)) {
+    throw new Error(`Invalid tester ID: ${testerId}`);
+  }
+
+  const docId = `day_${safeDay}_${testerId}`;
+  const pathForGet = `ratingImages/${docId}`;
+
+  try {
+    const snap = await getDoc(doc(db, 'ratingImages', docId));
+    if (!snap.exists()) return null;
+    const raw = snap.data()?.imageDataUrl;
+    if (typeof raw === 'string' && VALID_IMAGE_DATA_URL_REGEX.test(raw)) {
+      return raw;
+    }
+    return null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, pathForGet);
+  }
+}
+
+/**
+ * Save or replace a compressed photo attachment for a rating in /ratingImages/{day}_{testerId}.
+ */
+export async function saveRatingImageToFirestore(
+  day: number,
+  testerId: TesterId,
+  imageDataUrl: string,
+  uid: string
+): Promise<void> {
+  const safeDay = Math.min(24, Math.max(1, Math.round(day)));
+  if (!isValidTesterId(testerId)) {
+    throw new Error(`Invalid tester ID: ${testerId}`);
+  }
+  const safeDataUrl = imageDataUrl.trim();
+  if (
+    safeDataUrl.length < 30 ||
+    safeDataUrl.length > MAX_IMAGE_DATA_URL_LENGTH ||
+    !VALID_IMAGE_DATA_URL_REGEX.test(safeDataUrl)
+  ) {
+    throw new Error('Ogiltigt bildformat eller för stor bild.');
+  }
+
+  const docId = `day_${safeDay}_${testerId}`;
+  const docRef = doc(db, 'ratingImages', docId);
+  const pathForWrite = `ratingImages/${docId}`;
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, {
+        imageDataUrl: safeDataUrl,
+        updatedByUid: uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        calendarId: CALENDAR_ID,
+        day: safeDay,
+        testerId,
+        imageDataUrl: safeDataUrl,
+        updatedByUid: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, pathForWrite);
+  }
+}
+
+/**
+ * Delete a rating's attached photo from /ratingImages/{day}_{testerId} if it exists.
+ */
+export async function deleteRatingImageFromFirestore(
+  day: number,
+  testerId: TesterId
+): Promise<void> {
+  const safeDay = Math.min(24, Math.max(1, Math.round(day)));
+  if (!isValidTesterId(testerId)) {
+    throw new Error(`Invalid tester ID: ${testerId}`);
+  }
+
+  const docId = `day_${safeDay}_${testerId}`;
+  const docRef = doc(db, 'ratingImages', docId);
+  const pathForDelete = `ratingImages/${docId}`;
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (!existingSnap.exists()) return;
+    if (existingSnap.data()?.updatedByUid === auth.currentUser?.uid) {
+      await deleteDoc(docRef);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, pathForDelete);
   }
 }
 
@@ -391,6 +503,7 @@ export async function deleteRatingFromFirestore(
 
   try {
     await deleteDoc(docRef);
+    await deleteRatingImageFromFirestore(safeDay, testerId).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, pathForDelete);
   }

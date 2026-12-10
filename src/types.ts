@@ -26,6 +26,7 @@ export interface UserRating {
   score: number; // 0.0 to 10.0 with 0.1 granularity
   notes?: string;
   flavorTags?: string[];
+  hasImage?: boolean;
   ratedAt: string;
   updatedByUid?: string;
 }

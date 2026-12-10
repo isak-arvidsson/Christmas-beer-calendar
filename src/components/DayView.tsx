@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
   ChevronRight,
@@ -9,12 +10,33 @@ import {
   X,
   Check,
   RotateCcw,
+  ImagePlus,
+  Image as ImageIcon,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { BeerDay, DayRatings, TesterId, UserRating } from '../types.ts';
 import { TESTERS } from '../data/initialBeers.ts';
 import { BeerBottleIllustration } from './BeerBottleIllustration.tsx';
 import { RatingSlider } from './RatingSlider.tsx';
 import { computeDayRatingStats, getScoreStyle } from '../utils/colors.ts';
+import { compressImageFileToDataUrl } from '../utils/imageCompression.ts';
+import { loadRatingImageFromFirestore } from '../firebase.ts';
+
+type PendingImageAction =
+  | { type: 'none' }
+  | { type: 'set'; dataUrl: string }
+  | { type: 'remove' };
+
+interface ImageViewerState {
+  testerName: string;
+  avatarColor: string;
+  shortName: string;
+  notes?: string;
+  src: string | null;
+  isLoading: boolean;
+  error: string | null;
+}
 
 interface DayViewProps {
   day: number;
@@ -23,6 +45,12 @@ interface DayViewProps {
   ratings: DayRatings;
   activeTesterId: TesterId;
   onUpdateRating: (day: number, testerId: TesterId, rating: UserRating) => void;
+  onSaveNotesAndImage: (
+    day: number,
+    testerId: TesterId,
+    rating: UserRating,
+    imageAction: PendingImageAction
+  ) => Promise<boolean>;
   onClearRating: (day: number, testerId: TesterId) => Promise<void> | void;
   onNavigateDay: (day: number) => void;
   isAuthenticated: boolean;
@@ -38,6 +66,7 @@ export const DayView: React.FC<DayViewProps> = ({
   ratings,
   activeTesterId,
   onUpdateRating,
+  onSaveNotesAndImage,
   onClearRating,
   onNavigateDay,
   isAuthenticated,
@@ -52,16 +81,27 @@ export const DayView: React.FC<DayViewProps> = ({
   // Local state for immediate slider & notes responsiveness
   const [sliderScore, setSliderScore] = useState<number>(userCurrentRating?.score ?? 7.0);
   const [tastingNotes, setTastingNotes] = useState<string>(userCurrentRating?.notes ?? '');
+  const [pendingImageAction, setPendingImageAction] = useState<PendingImageAction>({ type: 'none' });
+  const [isCompressingImage, setIsCompressingImage] = useState<boolean>(false);
+  const [isSavingNotes, setIsSavingNotes] = useState<boolean>(false);
+  const [imageError, setImageError] = useState<string | null>(null);
   const [hasSavedFeedback, setHasSavedFeedback] = useState<boolean>(false);
   const [hasSavedNotesFeedback, setHasSavedNotesFeedback] = useState<boolean>(false);
   const [isClearDialogOpen, setIsClearDialogOpen] = useState<boolean>(false);
   const [isClearing, setIsClearing] = useState<boolean>(false);
+  const [viewerState, setViewerState] = useState<ImageViewerState | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageCacheRef = useRef<Record<string, string>>({});
 
   const savedScore = userHasRated ? userCurrentRating.score : undefined;
   const savedNotes = (userCurrentRating?.notes ?? '').trim();
+  const savedHasImage = userCurrentRating?.hasImage === true;
+
   const hasPendingScoreChange =
     savedScore !== undefined && Math.abs(sliderScore - savedScore) > 0.001;
-  const hasPendingNotesChange = tastingNotes.trim() !== savedNotes;
+  const hasPendingNotesOrImageChange =
+    tastingNotes.trim() !== savedNotes || pendingImageAction.type !== 'none';
 
   // Sync slider score when day, active tester, or saved score changes
   useEffect(() => {
@@ -73,13 +113,13 @@ export const DayView: React.FC<DayViewProps> = ({
     setTastingNotes(savedNotes);
   }, [day, activeTesterId, savedNotes]);
 
+  // Reset staged image, errors, dialogs, and viewer when changing day or tester
   useEffect(() => {
+    setPendingImageAction({ type: 'none' });
+    setImageError(null);
     setHasSavedNotesFeedback(false);
-  }, [day, activeTesterId]);
-
-  // Close clear dialog when switching day or pressing Escape
-  useEffect(() => {
     setIsClearDialogOpen(false);
+    setViewerState(null);
   }, [day, activeTesterId]);
 
   useEffect(() => {
@@ -93,13 +133,27 @@ export const DayView: React.FC<DayViewProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isClearDialogOpen, isClearing]);
 
+  useEffect(() => {
+    if (!viewerState) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setViewerState(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [viewerState]);
+
   const handleConfirmClear = async () => {
     if (!isAuthenticated || isClearing) return;
     setIsClearing(true);
     try {
       await onClearRating(day, activeTesterId);
+      delete imageCacheRef.current[`${day}_${activeTesterId}`];
       setSliderScore(7.0);
       setTastingNotes('');
+      setPendingImageAction({ type: 'none' });
+      setImageError(null);
       setIsClearDialogOpen(false);
     } finally {
       setIsClearing(false);
@@ -115,13 +169,14 @@ export const DayView: React.FC<DayViewProps> = ({
     setSliderScore(newScore);
   };
 
-  // Persist the staged score when explicitly confirmed (keeps existing saved comment untouched)
+  // Persist the staged score when explicitly confirmed (keeps existing saved comment & image flag intact)
   const handleConfirmScore = () => {
     if (!isAuthenticated) return;
     onUpdateRating(day, activeTesterId, {
       score: sliderScore,
       notes: savedNotes,
       flavorTags: [],
+      hasImage: savedHasImage,
       ratedAt: new Date().toISOString(),
     });
     setHasSavedFeedback(true);
@@ -135,23 +190,144 @@ export const DayView: React.FC<DayViewProps> = ({
     }
   };
 
-  // Actively save the user's trimmed comment only when clicking the Save button
-  const handleSaveNotes = () => {
-    if (!isAuthenticated || !userHasRated || savedScore === undefined) return;
+  // Handle user picking an image file from device/camera
+  const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    // Reset input so choosing the same file again triggers onChange
+    e.target.value = '';
+    if (!file || !isAuthenticated || !userHasRated) return;
+
+    setImageError(null);
+    setIsCompressingImage(true);
+    try {
+      const compressedDataUrl = await compressImageFileToDataUrl(file);
+      setPendingImageAction({ type: 'set', dataUrl: compressedDataUrl });
+    } catch (err) {
+      setImageError(
+        err instanceof Error ? err.message : 'Kunde inte bifoga bilden. Försök med en annan bild.'
+      );
+    } finally {
+      setIsCompressingImage(false);
+    }
+  };
+
+  // Actively save trimmed comment + staged image change when clicking Save
+  const handleSaveNotes = async () => {
+    if (!isAuthenticated || !userHasRated || savedScore === undefined || isSavingNotes) return;
     const trimmedNotes = tastingNotes.trim();
     setTastingNotes(trimmedNotes);
-    onUpdateRating(day, activeTesterId, {
-      score: savedScore,
-      notes: trimmedNotes,
-      flavorTags: [],
-      ratedAt: new Date().toISOString(),
-    });
-    setHasSavedNotesFeedback(true);
-    setTimeout(() => setHasSavedNotesFeedback(false), 1800);
+    setImageError(null);
+    setIsSavingNotes(true);
+
+    const actionToCommit = pendingImageAction;
+    try {
+      const ok = await onSaveNotesAndImage(
+        day,
+        activeTesterId,
+        {
+          score: savedScore,
+          notes: trimmedNotes,
+          flavorTags: [],
+          hasImage: savedHasImage,
+          ratedAt: new Date().toISOString(),
+        },
+        actionToCommit
+      );
+      if (ok) {
+        const cacheKey = `${day}_${activeTesterId}`;
+        if (actionToCommit.type === 'set') {
+          imageCacheRef.current[cacheKey] = actionToCommit.dataUrl;
+        } else if (actionToCommit.type === 'remove') {
+          delete imageCacheRef.current[cacheKey];
+        }
+        setPendingImageAction({ type: 'none' });
+        setHasSavedNotesFeedback(true);
+        setTimeout(() => setHasSavedNotesFeedback(false), 1800);
+      }
+    } finally {
+      setIsSavingNotes(false);
+    }
   };
 
   const handleCancelNotes = () => {
     setTastingNotes(savedNotes);
+    setPendingImageAction({ type: 'none' });
+    setImageError(null);
+  };
+
+  // Open lightbox viewer and load image on demand (or show staged preview immediately)
+  const handleOpenImageViewer = async (
+    testerId: TesterId,
+    testerName: string,
+    avatarColor: string,
+    shortName: string,
+    notes?: string,
+    overrideDataUrl?: string
+  ) => {
+    if (overrideDataUrl) {
+      setViewerState({
+        testerName,
+        avatarColor,
+        shortName,
+        notes,
+        src: overrideDataUrl,
+        isLoading: false,
+        error: null,
+      });
+      return;
+    }
+
+    const cacheKey = `${day}_${testerId}`;
+    const cached = imageCacheRef.current[cacheKey];
+    if (cached) {
+      setViewerState({
+        testerName,
+        avatarColor,
+        shortName,
+        notes,
+        src: cached,
+        isLoading: false,
+        error: null,
+      });
+      return;
+    }
+
+    setViewerState({
+      testerName,
+      avatarColor,
+      shortName,
+      notes,
+      src: null,
+      isLoading: true,
+      error: null,
+    });
+
+    try {
+      const loaded = await loadRatingImageFromFirestore(day, testerId);
+      if (loaded) {
+        imageCacheRef.current[cacheKey] = loaded;
+        setViewerState((prev) =>
+          prev ? { ...prev, src: loaded, isLoading: false, error: null } : null
+        );
+      } else {
+        setViewerState((prev) =>
+          prev
+            ? { ...prev, src: null, isLoading: false, error: 'Bilden kunde inte hittas.' }
+            : null
+        );
+      }
+    } catch {
+      setViewerState((prev) =>
+        prev
+          ? {
+              ...prev,
+              src: null,
+              isLoading: false,
+              error: 'Kunde inte ladda bilden just nu. Kontrollera din anslutning.',
+            }
+          : null
+      );
+    }
   };
 
   return (
@@ -346,7 +522,7 @@ export const DayView: React.FC<DayViewProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Active Rating, Flavor Tags, Notes & Leaderboard (7 cols) */}
+        {/* Right Column: Active Rating, Notes + Photo & Group Results (7 cols) */}
         <div className="lg:col-span-7 space-y-6">
           {/* Active Tester Rating Box */}
           <div className="space-y-4">
@@ -413,11 +589,11 @@ export const DayView: React.FC<DayViewProps> = ({
               isSaving={savingState === 'saving'}
             />
 
-            {/* Personal Tasting Notes Card */}
+            {/* Personal Tasting Notes & Photo Attachment Card */}
             <div className="rounded-2xl bg-[#14201c] p-5 border border-amber-950/40">
               <div className="text-xs font-medium uppercase tracking-wider text-slate-400 mb-3 flex items-center justify-between gap-2">
                 <span>Anteckningar & Kommentar (Valfritt)</span>
-                {hasSavedNotesFeedback && !hasPendingNotesChange && (
+                {hasSavedNotesFeedback && !hasPendingNotesOrImageChange && (
                   <span className="text-[11px] font-medium normal-case text-emerald-400">
                     Kommentar sparad
                   </span>
@@ -434,13 +610,147 @@ export const DayView: React.FC<DayViewProps> = ({
                 className="w-full rounded-xl bg-slate-950 border border-slate-800 p-3 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500/50 disabled:opacity-50 disabled:cursor-not-allowed"
               />
 
+              {/* Hidden file input for attaching/replacing a photo */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handleImageFileChange(e)}
+                className="hidden"
+              />
+
+              {/* Attachment status / preview strip */}
+              {pendingImageAction.type === 'set' && (
+                <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-slate-950/80 border border-amber-500/35 px-3 py-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <img
+                      src={pendingImageAction.dataUrl}
+                      alt="Förhandsvisning"
+                      className="h-9 w-9 rounded-lg object-cover border border-slate-700 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-amber-300 truncate">
+                        Bild vald (ej sparad ännu)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleOpenImageViewer(
+                            activeTesterId,
+                            activeTester.name,
+                            activeTester.avatarColor,
+                            activeTester.shortName,
+                            tastingNotes.trim() || undefined,
+                            pendingImageAction.dataUrl
+                          )
+                        }
+                        className="text-[11px] text-slate-400 hover:text-amber-300 underline"
+                      >
+                        Förhandsgranska
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPendingImageAction({ type: 'none' })}
+                    disabled={isSavingNotes}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                    title="Ta bort vald bild"
+                    aria-label="Ta bort vald bild"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {pendingImageAction.type === 'remove' && savedHasImage && (
+                <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-red-950/30 border border-red-500/30 px-3 py-2 text-xs">
+                  <span className="text-red-200">Bifogad bild tas bort när du sparar</span>
+                  <button
+                    type="button"
+                    onClick={() => setPendingImageAction({ type: 'none' })}
+                    disabled={isSavingNotes}
+                    className="text-amber-300 hover:text-amber-200 font-semibold shrink-0"
+                  >
+                    Behåll
+                  </button>
+                </div>
+              )}
+
+              {pendingImageAction.type === 'none' && savedHasImage && (
+                <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-slate-950/70 border border-slate-800 px-3 py-2">
+                  <div className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
+                    <ImageIcon className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span className="truncate font-medium">Bild bifogad</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleOpenImageViewer(
+                          activeTesterId,
+                          activeTester.name,
+                          activeTester.avatarColor,
+                          activeTester.shortName,
+                          savedNotes || undefined
+                        )
+                      }
+                      className="text-xs font-medium text-amber-300 hover:text-amber-200 transition-colors"
+                    >
+                      Visa
+                    </button>
+                    <span className="text-slate-700" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setPendingImageAction({ type: 'remove' })}
+                      disabled={isSavingNotes}
+                      className="text-xs font-medium text-slate-400 hover:text-red-300 transition-colors"
+                    >
+                      Ta bort
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {imageError && (
+                <div className="mt-3 flex items-start gap-2 rounded-xl bg-red-950/40 border border-red-500/35 px-3 py-2 text-xs text-red-200">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{imageError}</span>
+                </div>
+              )}
+
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={!isAuthenticated || !userHasRated || isCompressingImage || isSavingNotes}
+                  title={
+                    userHasRated
+                      ? 'Bifoga eller byt bild till din kommentar'
+                      : 'Bekräfta ditt betyg först för att kunna bifoga en bild'
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold bg-slate-900 text-slate-200 border border-slate-700/80 hover:border-amber-500/50 hover:text-amber-300 hover:bg-slate-800 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {isCompressingImage ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                  ) : (
+                    <ImagePlus className="w-3.5 h-3.5 text-amber-400" />
+                  )}
+                  <span>
+                    {isCompressingImage
+                      ? 'Bearbetar bild...'
+                      : savedHasImage || pendingImageAction.type === 'set'
+                      ? 'Byt bild'
+                      : 'Bifoga bild'}
+                  </span>
+                </button>
+
                 <div className="flex items-center gap-2 ml-auto">
-                  {userHasRated && hasPendingNotesChange && (
+                  {userHasRated && hasPendingNotesOrImageChange && (
                     <button
                       type="button"
                       onClick={handleCancelNotes}
-                      disabled={savingState === 'saving'}
+                      disabled={isSavingNotes || savingState === 'saving'}
                       className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700/80 hover:bg-slate-800 hover:text-white transition-colors disabled:opacity-50"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
@@ -449,12 +759,23 @@ export const DayView: React.FC<DayViewProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={handleSaveNotes}
-                    disabled={!isAuthenticated || !userHasRated || !hasPendingNotesChange || savingState === 'saving'}
+                    onClick={() => void handleSaveNotes()}
+                    disabled={
+                      !isAuthenticated ||
+                      !userHasRated ||
+                      !hasPendingNotesOrImageChange ||
+                      isCompressingImage ||
+                      isSavingNotes ||
+                      savingState === 'saving'
+                    }
                     className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                    <span>Spara kommentar</span>
+                    {isSavingNotes ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                    )}
+                    <span>{isSavingNotes ? 'Sparar...' : 'Spara kommentar'}</span>
                   </button>
                 </div>
               </div>
@@ -519,6 +840,24 @@ export const DayView: React.FC<DayViewProps> = ({
                             {rating.notes.trim()}
                           </div>
                         )}
+                        {userHasRated && rating?.hasImage && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleOpenImageViewer(
+                                tester.id,
+                                tester.name,
+                                tester.avatarColor,
+                                tester.shortName,
+                                rating.notes?.trim() || undefined
+                              )
+                            }
+                            className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-400/50 px-2.5 py-1 text-xs font-medium text-amber-300 transition-colors"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            <span>Visa bild</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -550,68 +889,143 @@ export const DayView: React.FC<DayViewProps> = ({
       </div>
 
       {/* Clear Rating Confirmation Dialog */}
-      {isClearDialogOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
-          onClick={() => !isClearing && setIsClearDialogOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="clear-rating-dialog-title"
-        >
+      {isClearDialogOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="relative w-full max-w-sm rounded-3xl bg-[#14201c] p-6 border border-amber-950/60 shadow-2xl text-slate-200"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto"
+            onClick={() => !isClearing && setIsClearDialogOpen(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clear-rating-dialog-title"
           >
-            <button
-              type="button"
-              disabled={isClearing}
-              onClick={() => setIsClearDialogOpen(false)}
-              className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors disabled:opacity-50"
-              aria-label="Stäng"
+            <div
+              className="relative w-full max-w-sm rounded-3xl bg-[#14201c] p-6 border border-amber-950/60 shadow-2xl text-slate-200 my-auto"
+              onClick={(e) => e.stopPropagation()}
             >
-              <X className="w-4 h-4" />
-            </button>
-
-            <div className="flex items-center gap-3 mb-4">
-              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-red-500/15 text-red-400 border border-red-500/30 shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </span>
-              <div>
-                <h2 id="clear-rating-dialog-title" className="text-lg font-bold text-white font-cinzel">
-                  Rensa betyg?
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Dag {day} · {beer.name}
-                </p>
-              </div>
-            </div>
-
-            <p className="text-sm text-slate-300 mb-6 leading-relaxed">
-              Ditt betyg ({userCurrentRating?.score.toFixed(1)}/10) och din kommentar för den här dagen tas bort från databasen.
-            </p>
-
-            <div className="flex items-center justify-end gap-2.5">
               <button
                 type="button"
                 disabled={isClearing}
                 onClick={() => setIsClearDialogOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700/80 hover:bg-slate-800 hover:text-white transition-colors disabled:opacity-50"
+                className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors disabled:opacity-50"
+                aria-label="Stäng"
               >
-                Avbryt
+                <X className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                disabled={isClearing}
-                onClick={handleConfirmClear}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-red-600 text-white hover:bg-red-500 transition-colors shadow-md disabled:opacity-60"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isClearing ? 'Rensar...' : 'Rensa betyg'}</span>
-              </button>
+
+              <div className="flex items-center gap-3 mb-4">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-red-500/15 text-red-400 border border-red-500/30 shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </span>
+                <div>
+                  <h2 id="clear-rating-dialog-title" className="text-lg font-bold text-white font-cinzel">
+                    Rensa betyg?
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Dag {day} · {beer.name}
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-sm text-slate-300 mb-6 leading-relaxed">
+                Ditt betyg ({userCurrentRating?.score.toFixed(1)}/10), kommentar och eventuell bild för den här dagen tas bort från databasen.
+              </p>
+
+              <div className="flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={isClearing}
+                  onClick={() => setIsClearDialogOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-slate-300 border border-slate-700/80 hover:bg-slate-800 hover:text-white transition-colors disabled:opacity-50"
+                >
+                  Avbryt
+                </button>
+                <button
+                  type="button"
+                  disabled={isClearing}
+                  onClick={() => void handleConfirmClear()}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-red-600 text-white hover:bg-red-500 transition-colors shadow-md disabled:opacity-60"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isClearing ? 'Rensar...' : 'Rensa betyg'}</span>
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
+
+      {/* Expanded Comment Photo Lightbox Modal */}
+      {viewerState &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm overflow-y-auto"
+            onClick={() => setViewerState(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="image-viewer-title"
+          >
+            <div
+              className="relative w-full max-w-2xl max-h-[92dvh] overflow-y-auto rounded-3xl bg-[#14201c] p-5 border border-amber-950/60 shadow-2xl text-slate-200 my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-slate-950"
+                    style={{ backgroundColor: viewerState.avatarColor }}
+                  >
+                    {viewerState.shortName}
+                  </span>
+                  <div className="min-w-0">
+                    <h2 id="image-viewer-title" className="text-base font-bold text-white truncate">
+                      {viewerState.testerName}
+                    </h2>
+                    <p className="text-xs text-slate-400 truncate">
+                      Dag {day} · {beer.name}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewerState(null)}
+                  className="p-2 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                  aria-label="Stäng"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-center min-h-[200px] rounded-2xl bg-slate-950/80 border border-slate-800/80 overflow-hidden">
+                {viewerState.isLoading ? (
+                  <div className="flex items-center gap-2 text-xs text-amber-300 py-12">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Laddar bild...</span>
+                  </div>
+                ) : viewerState.error ? (
+                  <div className="flex items-center gap-2 text-xs text-red-300 px-4 py-12 text-center">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{viewerState.error}</span>
+                  </div>
+                ) : viewerState.src ? (
+                  <img
+                    src={viewerState.src}
+                    alt={`Bifogad bild av ${viewerState.testerName} för ${beer.name}`}
+                    className="max-h-[68dvh] w-auto max-w-full object-contain"
+                  />
+                ) : null}
+              </div>
+
+              {viewerState.notes && (
+                <p className="mt-3 text-xs text-slate-300 italic whitespace-pre-wrap break-words leading-relaxed">
+                  {viewerState.notes}
+                </p>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

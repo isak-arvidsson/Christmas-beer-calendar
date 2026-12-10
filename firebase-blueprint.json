@@ -33,6 +33,10 @@
           "type": "array",
           "description": "Optional flavor tags (max 20)"
         },
+        "hasImage": {
+          "type": "boolean",
+          "description": "Whether the rating has an attached photo stored in /ratingImages/{ratingId}"
+        },
         "updatedByUid": {
           "type": "string",
           "maxLength": 128,
@@ -50,6 +54,50 @@
         }
       },
       "required": ["calendarId", "day", "testerId", "score", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "RatingImage": {
+      "title": "Beer Rating Image",
+      "description": "Compressed photo attached to a tester's rating, stored separately for on-demand loading.",
+      "type": "object",
+      "properties": {
+        "calendarId": {
+          "type": "string",
+          "description": "Shared calendar identifier",
+          "pattern": "^julol-2026$",
+          "maxLength": 32
+        },
+        "day": {
+          "type": "integer",
+          "description": "Calendar day from 1 to 24"
+        },
+        "testerId": {
+          "type": "string",
+          "enum": ["emil", "gustav", "hanna", "ingrid", "isak", "louise", "ludwig"],
+          "description": "Profile ID of the taster"
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 450000,
+          "pattern": "^data:image/(jpeg|png|webp);base64,.+",
+          "description": "Compressed base64 image data URL"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the user who uploaded this image"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp"
+        }
+      },
+      "required": ["calendarId", "day", "testerId", "imageDataUrl", "updatedByUid", "createdAt", "updatedAt"]
     },
     "UserProfile": {
       "title": "User Profile Preference",
@@ -129,6 +177,10 @@
     "/ratings/{ratingId}": {
       "schema": { "$ref": "#/entities/Rating" },
       "description": "Shared ratings collection keyed by day_{day}_{testerId} serving as the joint source of truth."
+    },
+    "/ratingImages/{ratingId}": {
+      "schema": { "$ref": "#/entities/RatingImage" },
+      "description": "On-demand compressed photos attached to ratings, keyed by day_{day}_{testerId}."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
