@@ -20,6 +20,8 @@ type NavView = 'calendar' | 'day' | 'leaderboard' | 'profile';
 interface HeaderProps {
   currentView: NavView;
   onNavigate: (view: NavView) => void;
+  onTriggerSnow: () => void;
+  isSnowing: boolean;
   activeTesterId: TesterId;
   activeUserUid: string;
   selectedDay: number;
@@ -41,6 +43,8 @@ const NAV_ITEMS: {
 export const Header: React.FC<HeaderProps> = ({
   currentView,
   onNavigate,
+  onTriggerSnow,
+  isSnowing,
   activeTesterId,
   activeUserUid,
   selectedDay,
@@ -70,17 +74,32 @@ export const Header: React.FC<HeaderProps> = ({
     <>
       <header className="sticky top-0 z-40 border-b border-amber-950/30 bg-[#0c1412]/90 backdrop-blur-md">
         <div className="mx-auto flex md:grid md:grid-cols-[1fr_auto_1fr] max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          {/* Zone 1: Single text element wordmark */}
+          {/* Zone 1: Single text element wordmark (click triggers 10s snowfall + navigates to day) */}
           <div className="flex items-center justify-start">
             <motion.button
               type="button"
-              whileTap={{ scale: 0.96 }}
-              onClick={() => onNavigate('day')}
-              className="group flex items-center gap-2.5 text-left text-base sm:text-lg md:text-xl font-bold tracking-tight text-amber-100 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 font-cinzel"
+              whileTap={{ scale: 0.94 }}
+              onClick={() => {
+                onTriggerSnow();
+                onNavigate('day');
+              }}
+              className="group flex items-center gap-2.5 text-left text-base sm:text-lg md:text-xl font-bold tracking-tight text-amber-100 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 font-cinzel cursor-pointer"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30 group-hover:bg-amber-500/30 transition-colors">
+              <motion.span
+                animate={
+                  isSnowing
+                    ? { rotate: [0, -12, 12, -6, 0], scale: [1, 1.15, 1] }
+                    : { rotate: 0, scale: 1 }
+                }
+                transition={{ duration: 0.55 }}
+                className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-all ${
+                  isSnowing
+                    ? 'bg-sky-400/20 text-amber-300 border-sky-300/50 shadow-[0_0_12px_rgba(125,211,252,0.45)]'
+                    : 'bg-amber-500/20 text-amber-400 border-amber-500/30 group-hover:bg-amber-500/30'
+                }`}
+              >
                 🎄
-              </span>
+              </motion.span>
               <span>Julölskalendern</span>
             </motion.button>
           </div>

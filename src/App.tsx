@@ -11,6 +11,7 @@ import { LeaderboardView } from './components/LeaderboardView.tsx';
 import { TasteProfileView } from './components/TasteProfileView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { SnowfallOverlay } from './components/SnowfallOverlay.tsx';
 import {
   addRatingReplyToFirestore,
   deleteRatingFromFirestore,
@@ -125,6 +126,7 @@ export default function App() {
   );
   const [currentView, setCurrentView] = useState<AppView>('day');
   const [navDirection, setNavDirection] = useState<number>(1);
+  const [snowActiveUntil, setSnowActiveUntil] = useState<number | null>(null);
 
   // Firebase Auth & Shared Database state
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -618,6 +620,10 @@ export default function App() {
     switchView('day');
   };
 
+  const handleTriggerSnow = () => {
+    setSnowActiveUntil(Date.now() + 10_000);
+  };
+
   const currentBeer = beers.find((b) => b.day === selectedDay) || beers[0];
   const currentDayRatings = ratings[selectedDay] || {};
   const currentDayReplies = replies[selectedDay] || {};
@@ -628,6 +634,8 @@ export default function App() {
       <Header
         currentView={currentView}
         onNavigate={handleNavigate}
+        onTriggerSnow={handleTriggerSnow}
+        isSnowing={snowActiveUntil !== null}
         activeTesterId={activeTesterId}
         activeUserUid={authUser.uid}
         selectedDay={selectedDay}
@@ -716,6 +724,10 @@ export default function App() {
         </AnimatePresence>
       </main>
       <OfflineIndicator />
+      <SnowfallOverlay
+        activeUntil={snowActiveUntil}
+        onComplete={() => setSnowActiveUntil(null)}
+      />
     </div>
   );
 }
