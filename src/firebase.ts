@@ -12,18 +12,20 @@ import {
   getDocFromServer,
   getDoc,
   setDoc,
+  addDoc,
   updateDoc,
   deleteDoc,
   collection,
   query,
   where,
+  limit,
   onSnapshot,
   serverTimestamp,
   Timestamp,
   Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { CalendarRatings, TesterId, UserRating } from './types.ts';
+import { CalendarRatings, CalendarReplies, RatingReply, TesterId, UserRating } from './types.ts';
 
 const CALENDAR_ID = 'julol-2026';
 const VALID_TESTER_IDS: TesterId[] = ['emil', 'gustav', 'hanna', 'ingrid', 'isak', 'louise', 'ludwig'];
@@ -196,6 +198,148 @@ export function subscribeToRatings(
       }
     }
   );
+}
+
+/**
+ * Subscribe to threaded replies for the shared calendar in real time.
+ * Single-field equality filter avoids composite index requirements.
+ */
+export function subscribeToRatingReplies(
+  onData: (replies: CalendarReplies) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const pathForList = 'ratingReplies';
+  const q = query(
+    collection(db, pathForList),
+    where('calendarId', '==', CALENDAR_ID),
+    limit(500)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const next: CalendarReplies = {};
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        const day = typeof data.day === 'number' ? data.day : NaN;
+        const targetTesterId = typeof data.targetTesterId === 'string' ? data.targetTesterId : '';
+        const authorTesterId = typeof data.authorTesterId === 'string' ? data.authorTesterId : '';
+        const authorUid = typeof data.authorUid === 'string' ? data.authorUid : '';
+        const text = typeof data.text === 'string' ? data.text.trim() : '';
+
+        if (
+          day >= 1 &&
+          day <= 24 &&
+          isValidTesterId(targetTesterId) &&
+          isValidTesterId(authorTesterId) &&
+          authorUid &&
+          text.length > 0
+        ) {
+          if (!next[day]) {
+            next[day] = {};
+          }
+          if (!next[day][targetTesterId]) {
+            next[day][targetTesterId] = [];
+          }
+          const createdDate =
+            data.createdAt instanceof Timestamp ? data.createdAt.toDate() : new Date();
+          const reply: RatingReply = {
+            id: docSnap.id,
+            day,
+            targetTesterId,
+            authorTesterId,
+            authorUid,
+            text,
+            createdAt: createdDate.toISOString(),
+            createdAtMs: createdDate.getTime(),
+          };
+          next[day][targetTesterId]!.push(reply);
+        }
+      });
+
+      // Sort each thread chronologically (oldest first)
+      for (const dayKey of Object.keys(next)) {
+        const dayThreads = next[Number(dayKey)];
+        if (!dayThreads) continue;
+        for (const testerKey of Object.keys(dayThreads) as TesterId[]) {
+          dayThreads[testerKey]?.sort(
+            (a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id)
+          );
+        }
+      }
+
+      onData(next);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, pathForList);
+      } catch (wrappedErr) {
+        onError(wrappedErr instanceof Error ? wrappedErr : new Error(String(wrappedErr)));
+      }
+    }
+  );
+}
+
+/**
+ * Post a threaded reply on a tester's rating/comment for a given day.
+ */
+export async function addRatingReplyToFirestore(
+  day: number,
+  targetTesterId: TesterId,
+  authorTesterId: TesterId,
+  authorUid: string,
+  text: string
+): Promise<string> {
+  const safeDay = Math.min(24, Math.max(1, Math.round(day)));
+  if (!isValidTesterId(targetTesterId)) {
+    throw new Error(`Invalid target tester ID: ${targetTesterId}`);
+  }
+  if (!isValidTesterId(authorTesterId)) {
+    throw new Error(`Invalid author tester ID: ${authorTesterId}`);
+  }
+  const safeText = text.trim().slice(0, 500);
+  if (safeText.length === 0) {
+    throw new Error('Svaret kan inte vara tomt.');
+  }
+
+  const pathForCreate = 'ratingReplies';
+  try {
+    const docRef = await addDoc(collection(db, pathForCreate), {
+      calendarId: CALENDAR_ID,
+      day: safeDay,
+      targetTesterId,
+      authorTesterId,
+      authorUid,
+      text: safeText,
+      createdAt: serverTimestamp(),
+    });
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, pathForCreate);
+  }
+}
+
+/**
+ * Delete a threaded reply authored by the current signed-in user.
+ */
+export async function deleteRatingReplyFromFirestore(replyId: string): Promise<void> {
+  const safeReplyId = replyId.trim();
+  if (!safeReplyId || !/^[a-zA-Z0-9_-]{1,128}$/.test(safeReplyId)) {
+    throw new Error('Invalid reply ID');
+  }
+
+  const docRef = doc(db, 'ratingReplies', safeReplyId);
+  const pathForDelete = `ratingReplies/${safeReplyId}`;
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (!existingSnap.exists()) return;
+    if (existingSnap.data()?.authorUid === auth.currentUser?.uid) {
+      await deleteDoc(docRef);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, pathForDelete);
+  }
 }
 
 /**

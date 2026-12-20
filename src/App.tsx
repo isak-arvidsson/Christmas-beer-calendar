@@ -1,17 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { User } from 'firebase/auth';
+import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, Loader2 } from 'lucide-react';
-import { CalendarRatings, TesterId, UserRating } from './types.ts';
+import { CalendarRatings, CalendarReplies, TesterId, UserRating } from './types.ts';
 import { INITIAL_BEERS } from './data/initialBeers.ts';
 import { Header } from './components/Header.tsx';
 import { CalendarOverview } from './components/CalendarOverview.tsx';
 import { DayView } from './components/DayView.tsx';
 import { LeaderboardView } from './components/LeaderboardView.tsx';
+import { TasteProfileView } from './components/TasteProfileView.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import {
+  addRatingReplyToFirestore,
   deleteRatingFromFirestore,
   deleteRatingImageFromFirestore,
+  deleteRatingReplyFromFirestore,
   getCurrentUserIdToken,
   inferTesterIdFromEmail,
   isValidTesterId,
@@ -22,12 +26,51 @@ import {
   signInWithUsernameAndPassword,
   signOutUser,
   subscribeToAuth,
+  subscribeToRatingReplies,
   subscribeToRatings,
 } from './firebase.ts';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const LEGACY_RATINGS_STORAGE_KEY = 'julol_calendar_ratings_2026';
 const ACTIVE_TESTER_STORAGE_KEY = 'julol_active_tester_2026';
+
+type AppView = 'day' | 'calendar' | 'leaderboard' | 'profile';
+
+const VIEW_ORDER: Record<AppView, number> = {
+  day: 0,
+  calendar: 1,
+  leaderboard: 2,
+  profile: 3,
+};
+
+const pageTransitionVariants = {
+  enter: (direction: number) => ({
+    opacity: 0,
+    x: direction * 28,
+    scale: 0.985,
+    filter: 'blur(4px)',
+  }),
+  center: {
+    opacity: 1,
+    x: 0,
+    scale: 1,
+    filter: 'blur(0px)',
+    transition: {
+      duration: 0.26,
+      ease: [0.22, 1, 0.36, 1] as const,
+    },
+  },
+  exit: (direction: number) => ({
+    opacity: 0,
+    x: direction * -24,
+    scale: 0.99,
+    filter: 'blur(3px)',
+    transition: {
+      duration: 0.16,
+      ease: [0.4, 0, 1, 1] as const,
+    },
+  }),
+};
 
 function formatDatabaseError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -80,7 +123,8 @@ export default function App() {
   const [selectedDay, setSelectedDay] = useState<number>(
     () => getDayFromUrl() ?? getTodayHatchDay()
   );
-  const [currentView, setCurrentView] = useState<'calendar' | 'day' | 'leaderboard'>('day');
+  const [currentView, setCurrentView] = useState<AppView>('day');
+  const [navDirection, setNavDirection] = useState<number>(1);
 
   // Firebase Auth & Shared Database state
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -102,8 +146,9 @@ export default function App() {
   // Static beer catalog
   const beers = INITIAL_BEERS;
 
-  // Ratings map (Firestore is the sole source of truth)
+  // Ratings & threaded replies maps (Firestore is the sole source of truth)
   const [ratings, setRatings] = useState<CalendarRatings>({});
+  const [replies, setReplies] = useState<CalendarReplies>({});
   const remoteRatingsRef = useRef<CalendarRatings>({});
 
   // Debounce timers and pending optimistic payloads for smooth slider writes
@@ -164,6 +209,7 @@ export default function App() {
         setSavingState('idle');
         remoteRatingsRef.current = {};
         setRatings({});
+        setReplies({});
       }
     });
     return () => unsubscribe();
@@ -222,9 +268,21 @@ export default function App() {
       }
     );
 
+    const unsubscribeReplies = subscribeToRatingReplies(
+      (remoteReplies) => {
+        if (isCancelled) return;
+        setReplies(remoteReplies);
+      },
+      (err) => {
+        if (isCancelled) return;
+        setDbError(formatDatabaseError(err));
+      }
+    );
+
     return () => {
       isCancelled = true;
       unsubscribeRatings();
+      unsubscribeReplies();
     };
   }, [authReady, authUser]);
 
@@ -481,6 +539,36 @@ export default function App() {
     }
   };
 
+  // Post a threaded reply on a tester's rating/comment
+  const handleAddReply = async (
+    day: number,
+    targetTesterId: TesterId,
+    text: string
+  ): Promise<boolean> => {
+    if (!authUser) return false;
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    try {
+      await addRatingReplyToFirestore(day, targetTesterId, activeTesterId, authUser.uid, trimmed);
+      setDbError(null);
+      return true;
+    } catch (err) {
+      setDbError(formatDatabaseError(err));
+      return false;
+    }
+  };
+
+  // Delete a threaded reply authored by the signed-in user
+  const handleDeleteReply = async (replyId: string): Promise<void> => {
+    if (!authUser) return;
+    try {
+      await deleteRatingReplyFromFirestore(replyId);
+      setDbError(null);
+    } catch (err) {
+      setDbError(formatDatabaseError(err));
+    }
+  };
+
   // Initial auth loading screen
   if (!authReady) {
     return (
@@ -508,15 +596,31 @@ export default function App() {
     );
   }
 
-  const handleNavigate = (view: 'calendar' | 'day' | 'leaderboard') => {
+  const switchView = (nextView: AppView) => {
+    if (nextView !== currentView) {
+      setNavDirection(VIEW_ORDER[nextView] >= VIEW_ORDER[currentView] ? 1 : -1);
+      setCurrentView(nextView);
+      if (typeof window !== 'undefined' && window.scrollY > 120) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  };
+
+  const handleNavigate = (view: AppView) => {
     if (view === 'day') {
       setSelectedDay(getTodayHatchDay());
     }
-    setCurrentView(view);
+    switchView(view);
+  };
+
+  const handleOpenDay = (day: number) => {
+    setSelectedDay(day);
+    switchView('day');
   };
 
   const currentBeer = beers.find((b) => b.day === selectedDay) || beers[0];
   const currentDayRatings = ratings[selectedDay] || {};
+  const currentDayReplies = replies[selectedDay] || {};
 
   return (
     <div className="min-h-screen bg-[#0c1412] text-slate-100 selection:bg-amber-500 selection:text-slate-950 flex flex-col font-sans">
@@ -549,49 +653,67 @@ export default function App() {
         </div>
       )}
 
-      {/* Main App Content Viewport */}
-      <main className="flex-1 pb-16">
-        {currentView === 'calendar' && (
-          <CalendarOverview
-            beers={beers}
-            ratings={ratings}
-            activeTesterId={activeTesterId}
-            onSelectDay={(day) => {
-              setSelectedDay(day);
-              setCurrentView('day');
-            }}
-          />
-        )}
+      {/* Main App Content Viewport with directional view transitions */}
+      <main className="flex-1 pb-16 overflow-x-clip">
+        <AnimatePresence mode="wait" custom={navDirection} initial={false}>
+          <motion.div
+            key={currentView}
+            custom={navDirection}
+            variants={pageTransitionVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+          >
+            {currentView === 'calendar' && (
+              <CalendarOverview
+                beers={beers}
+                ratings={ratings}
+                activeTesterId={activeTesterId}
+                onSelectDay={handleOpenDay}
+              />
+            )}
 
-        {currentView === 'day' && (
-          <DayView
-            day={selectedDay}
-            beer={currentBeer}
-            totalDays={beers.length}
-            ratings={currentDayRatings}
-            activeTesterId={activeTesterId}
-            onUpdateRating={handleUpdateRating}
-            onSaveNotesAndImage={handleSaveNotesAndImage}
-            onClearRating={handleClearRating}
-            onNavigateDay={(day) => setSelectedDay(day)}
-            isAuthenticated={Boolean(authUser)}
-            onSignIn={() => {}}
-            isSigningIn={isSigningIn}
-            savingState={savingState}
-          />
-        )}
+            {currentView === 'day' && (
+              <DayView
+                day={selectedDay}
+                beer={currentBeer}
+                totalDays={beers.length}
+                ratings={currentDayRatings}
+                replies={currentDayReplies}
+                activeTesterId={activeTesterId}
+                activeUserUid={authUser.uid}
+                onUpdateRating={handleUpdateRating}
+                onSaveNotesAndImage={handleSaveNotesAndImage}
+                onClearRating={handleClearRating}
+                onAddReply={handleAddReply}
+                onDeleteReply={handleDeleteReply}
+                onNavigateDay={(day) => setSelectedDay(day)}
+                isAuthenticated={Boolean(authUser)}
+                onSignIn={() => {}}
+                isSigningIn={isSigningIn}
+                savingState={savingState}
+              />
+            )}
 
-        {currentView === 'leaderboard' && (
-          <LeaderboardView
-            beers={beers}
-            ratings={ratings}
-            activeTesterId={activeTesterId}
-            onSelectDay={(day) => {
-              setSelectedDay(day);
-              setCurrentView('day');
-            }}
-          />
-        )}
+            {currentView === 'leaderboard' && (
+              <LeaderboardView
+                beers={beers}
+                ratings={ratings}
+                activeTesterId={activeTesterId}
+                onSelectDay={handleOpenDay}
+              />
+            )}
+
+            {currentView === 'profile' && (
+              <TasteProfileView
+                beers={beers}
+                ratings={ratings}
+                activeTesterId={activeTesterId}
+                onSelectDay={handleOpenDay}
+              />
+            )}
+          </motion.div>
+        </AnimatePresence>
       </main>
       <OfflineIndicator />
     </div>

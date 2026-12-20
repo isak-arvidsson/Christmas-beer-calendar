@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -14,14 +15,38 @@ import {
   Image as ImageIcon,
   Loader2,
   AlertCircle,
+  MessageSquare,
+  Send,
 } from 'lucide-react';
-import { BeerDay, DayRatings, TesterId, UserRating } from '../types.ts';
+import { BeerDay, DayRatings, DayReplies, TesterId, UserRating } from '../types.ts';
 import { TESTERS } from '../data/initialBeers.ts';
 import { BeerBottleIllustration } from './BeerBottleIllustration.tsx';
 import { RatingSlider } from './RatingSlider.tsx';
 import { computeDayRatingStats, getScoreStyle } from '../utils/colors.ts';
 import { compressImageFileToDataUrl } from '../utils/imageCompression.ts';
 import { loadRatingImageFromFirestore } from '../firebase.ts';
+
+function formatReplyTimestamp(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const isToday =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const timeStr = date.toLocaleTimeString('sv-SE', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  if (isToday) {
+    return `Idag ${timeStr}`;
+  }
+  const dayMonth = date.toLocaleDateString('sv-SE', {
+    day: 'numeric',
+    month: 'short',
+  });
+  return `${dayMonth} ${timeStr}`;
+}
 
 type PendingImageAction =
   | { type: 'none' }
@@ -38,12 +63,73 @@ interface ImageViewerState {
   error: string | null;
 }
 
+const dayContentVariants = {
+  enter: (direction: number) => ({
+    opacity: 0,
+    x: direction * 44,
+    rotateY: direction * 6,
+    scale: 0.975,
+    filter: 'blur(4px)',
+  }),
+  center: {
+    opacity: 1,
+    x: 0,
+    rotateY: 0,
+    scale: 1,
+    filter: 'blur(0px)',
+    transition: {
+      duration: 0.28,
+      ease: [0.22, 1, 0.36, 1] as const,
+    },
+  },
+  exit: (direction: number) => ({
+    opacity: 0,
+    x: direction * -38,
+    rotateY: direction * -5,
+    scale: 0.98,
+    filter: 'blur(3px)',
+    transition: {
+      duration: 0.16,
+      ease: [0.4, 0, 1, 1] as const,
+    },
+  }),
+};
+
+const dayNumberVariants = {
+  enter: (direction: number) => ({
+    y: direction * 20,
+    opacity: 0,
+    scale: 0.8,
+  }),
+  center: {
+    y: 0,
+    opacity: 1,
+    scale: 1,
+    transition: {
+      type: 'spring' as const,
+      stiffness: 460,
+      damping: 28,
+    },
+  },
+  exit: (direction: number) => ({
+    y: direction * -20,
+    opacity: 0,
+    scale: 0.8,
+    transition: {
+      duration: 0.14,
+      ease: 'easeIn' as const,
+    },
+  }),
+};
+
 interface DayViewProps {
   day: number;
   beer: BeerDay;
   totalDays: number;
   ratings: DayRatings;
+  replies: DayReplies;
   activeTesterId: TesterId;
+  activeUserUid: string;
   onUpdateRating: (day: number, testerId: TesterId, rating: UserRating) => void;
   onSaveNotesAndImage: (
     day: number,
@@ -52,6 +138,8 @@ interface DayViewProps {
     imageAction: PendingImageAction
   ) => Promise<boolean>;
   onClearRating: (day: number, testerId: TesterId) => Promise<void> | void;
+  onAddReply: (day: number, targetTesterId: TesterId, text: string) => Promise<boolean>;
+  onDeleteReply: (replyId: string) => Promise<void>;
   onNavigateDay: (day: number) => void;
   isAuthenticated: boolean;
   onSignIn: () => void;
@@ -64,10 +152,14 @@ export const DayView: React.FC<DayViewProps> = ({
   beer,
   totalDays,
   ratings,
+  replies,
   activeTesterId,
+  activeUserUid,
   onUpdateRating,
   onSaveNotesAndImage,
   onClearRating,
+  onAddReply,
+  onDeleteReply,
   onNavigateDay,
   isAuthenticated,
   onSignIn,
@@ -77,6 +169,14 @@ export const DayView: React.FC<DayViewProps> = ({
   const activeTester = TESTERS.find((t) => t.id === activeTesterId) || TESTERS[0];
   const userCurrentRating = ratings[activeTesterId];
   const userHasRated = userCurrentRating !== undefined && typeof userCurrentRating.score === 'number';
+
+  // Track direction of day stepping (+1 forward, -1 backward) synchronously for instant directional animation
+  const [[trackedDay, dayDirection], setDayTrack] = useState<[number, number]>([day, 1]);
+  let effectiveDirection = dayDirection;
+  if (day !== trackedDay) {
+    effectiveDirection = day > trackedDay ? 1 : -1;
+    setDayTrack([day, effectiveDirection]);
+  }
 
   // Local state for immediate slider & notes responsiveness
   const [sliderScore, setSliderScore] = useState<number>(userCurrentRating?.score ?? 7.0);
@@ -90,6 +190,10 @@ export const DayView: React.FC<DayViewProps> = ({
   const [isClearDialogOpen, setIsClearDialogOpen] = useState<boolean>(false);
   const [isClearing, setIsClearing] = useState<boolean>(false);
   const [viewerState, setViewerState] = useState<ImageViewerState | null>(null);
+  const [openReplyBoxFor, setOpenReplyBoxFor] = useState<TesterId | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Partial<Record<TesterId, string>>>({});
+  const [submittingReplyFor, setSubmittingReplyFor] = useState<TesterId | null>(null);
+  const [deletingReplyId, setDeletingReplyId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageCacheRef = useRef<Record<string, string>>({});
@@ -113,13 +217,15 @@ export const DayView: React.FC<DayViewProps> = ({
     setTastingNotes(savedNotes);
   }, [day, activeTesterId, savedNotes]);
 
-  // Reset staged image, errors, dialogs, and viewer when changing day or tester
+  // Reset staged image, errors, dialogs, reply drafts, and viewer when changing day or tester
   useEffect(() => {
     setPendingImageAction({ type: 'none' });
     setImageError(null);
     setHasSavedNotesFeedback(false);
     setIsClearDialogOpen(false);
     setViewerState(null);
+    setOpenReplyBoxFor(null);
+    setReplyDrafts({});
   }, [day, activeTesterId]);
 
   useEffect(() => {
@@ -255,6 +361,33 @@ export const DayView: React.FC<DayViewProps> = ({
     setImageError(null);
   };
 
+  const handleSubmitReply = async (targetTesterId: TesterId) => {
+    if (!isAuthenticated || !userHasRated || submittingReplyFor) return;
+    const text = (replyDrafts[targetTesterId] || '').trim();
+    if (!text) return;
+
+    setSubmittingReplyFor(targetTesterId);
+    try {
+      const ok = await onAddReply(day, targetTesterId, text);
+      if (ok) {
+        setReplyDrafts((prev) => ({ ...prev, [targetTesterId]: '' }));
+        setOpenReplyBoxFor(null);
+      }
+    } finally {
+      setSubmittingReplyFor(null);
+    }
+  };
+
+  const handleRemoveReply = async (replyId: string) => {
+    if (!isAuthenticated || deletingReplyId) return;
+    setDeletingReplyId(replyId);
+    try {
+      await onDeleteReply(replyId);
+    } finally {
+      setDeletingReplyId(null);
+    }
+  };
+
   // Open lightbox viewer and load image on demand (or show staged preview immediately)
   const handleOpenImageViewer = async (
     testerId: TesterId,
@@ -334,46 +467,70 @@ export const DayView: React.FC<DayViewProps> = ({
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
       {/* Top Breadcrumb & Day Stepper Bar */}
       <div className="flex items-center justify-between gap-4 mb-6">
-        <button
+        <motion.button
           type="button"
+          whileTap={day > 1 ? { scale: 0.94, x: -2 } : undefined}
           onClick={() => day > 1 && onNavigateDay(day - 1)}
           disabled={day <= 1}
-          className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-[#14201c] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors border border-amber-950/40 disabled:opacity-35 disabled:cursor-not-allowed"
+          className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-[#14201c] text-slate-300 hover:text-white hover:bg-slate-800 hover:border-amber-500/45 transition-colors border border-amber-950/40 disabled:opacity-35 disabled:cursor-not-allowed"
         >
           <ChevronLeft className="w-4 h-4" />
           <span className="hidden sm:inline">Föregående dag</span>
           <span className="sm:hidden">Dag {Math.max(1, day - 1)}</span>
-        </button>
+        </motion.button>
 
-        {/* Day Indicator */}
+        {/* Animated Rolling Day Indicator */}
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5 text-center">
             <span className="text-xs uppercase tracking-wider text-amber-400 font-semibold">
               December
             </span>
-            <span className="text-xl sm:text-2xl font-extrabold text-white font-cinzel">
-              {day}
+            <span className="relative inline-flex h-8 min-w-[2.1ch] items-center justify-center overflow-hidden">
+              <AnimatePresence mode="popLayout" custom={effectiveDirection} initial={false}>
+                <motion.span
+                  key={day}
+                  custom={effectiveDirection}
+                  variants={dayNumberVariants}
+                  initial="enter"
+                  animate="center"
+                  exit="exit"
+                  className="inline-block text-xl sm:text-2xl font-extrabold text-white font-cinzel tabular-nums"
+                >
+                  {day}
+                </motion.span>
+              </AnimatePresence>
             </span>
             <span className="text-xs text-slate-500 font-mono">/ {totalDays}</span>
           </div>
         </div>
 
-        <button
+        <motion.button
           type="button"
+          whileTap={day < totalDays ? { scale: 0.94, x: 2 } : undefined}
           onClick={() => day < totalDays && onNavigateDay(day + 1)}
           disabled={day >= totalDays}
-          className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-[#14201c] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors border border-amber-950/40 disabled:opacity-35 disabled:cursor-not-allowed"
+          className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-[#14201c] text-slate-300 hover:text-white hover:bg-slate-800 hover:border-amber-500/45 transition-colors border border-amber-950/40 disabled:opacity-35 disabled:cursor-not-allowed"
         >
           <span className="hidden sm:inline">Nästa dag</span>
           <span className="sm:hidden">Dag {Math.min(totalDays, day + 1)}</span>
           <ChevronRight className="w-4 h-4" />
-        </button>
+        </motion.button>
       </div>
 
-      {/* Main 2-Column Split Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-        {/* Left Column: Beer Showcase Card with Circular Progress (5 cols) */}
-        <div className="lg:col-span-5 space-y-4">
+      {/* Main 2-Column Split Layout with directional hatch-flip transition */}
+      <div className="[perspective:1200px]">
+        <AnimatePresence mode="wait" custom={effectiveDirection} initial={false}>
+          <motion.div
+            key={day}
+            custom={effectiveDirection}
+            variants={dayContentVariants}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start"
+          >
+            {/* Left Column: Beer Showcase Card with Circular Progress (5 cols) */}
+            <div className="lg:col-span-5 space-y-4">
           <div className="relative rounded-3xl bg-[#14201c] p-6 border border-amber-950/40 shadow-xl overflow-hidden">
             {/* Background Christmas Ribbon Accent */}
             <div className="absolute top-0 right-0 w-32 h-32 bg-radial from-red-600/10 via-transparent to-transparent pointer-events-none" />
@@ -456,14 +613,19 @@ export const DayView: React.FC<DayViewProps> = ({
               )}
             </div>
 
-            {/* Beer Bottle Centerpiece */}
-            <div className="flex justify-center py-4">
+            {/* Beer Bottle Centerpiece with spring reveal */}
+            <motion.div
+              initial={{ scale: 0.9, y: 10, opacity: 0 }}
+              animate={{ scale: 1, y: 0, opacity: 1 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 24, delay: 0.04 }}
+              className="flex justify-center py-4"
+            >
               <BeerBottleIllustration
                 beer={beer}
                 averageScore={userHasRated ? stats.average : null}
                 size="lg"
               />
-            </div>
+            </motion.div>
 
             {/* Beer Metadata */}
             <div className="mt-4 border-t border-slate-800/80 pt-4">
@@ -813,79 +975,227 @@ export const DayView: React.FC<DayViewProps> = ({
                 const rating = ratings[tester.id];
                 const hasRated = rating !== undefined && typeof rating.score === 'number';
                 const testerScoreStyle = hasRated && userHasRated ? getScoreStyle(rating.score) : null;
+                const testerReplies = replies[tester.id] || [];
+                const isReplyBoxOpen = openReplyBoxFor === tester.id;
+                const replyDraft = replyDrafts[tester.id] || '';
+                const isSubmittingThisReply = submittingReplyFor === tester.id;
 
                 return (
                   <div
                     key={tester.id}
-                    className="flex items-start justify-between gap-3 p-3.5 rounded-xl bg-slate-950/50 border border-slate-800/80"
+                    className="p-3.5 rounded-xl bg-slate-950/50 border border-slate-800/80"
                   >
-                    <div className="flex items-start gap-3 min-w-0 flex-1">
-                      <span
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-slate-950 mt-0.5"
-                        style={{ backgroundColor: tester.avatarColor }}
-                      >
-                        {tester.shortName}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-sm text-slate-200 flex items-center gap-2">
-                          <span>{tester.name}</span>
-                          {tester.id === activeTesterId && (
-                            <span className="text-[10px] text-amber-400 uppercase tracking-wider font-normal">
-                              (du)
-                            </span>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <span
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-slate-950 mt-0.5"
+                          style={{ backgroundColor: tester.avatarColor }}
+                        >
+                          {tester.shortName}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-sm text-slate-200 flex items-center gap-2">
+                            <span>{tester.name}</span>
+                            {tester.id === activeTesterId && (
+                              <span className="text-[10px] text-amber-400 uppercase tracking-wider font-normal">
+                                (du)
+                              </span>
+                            )}
+                          </div>
+                          {userHasRated && rating?.notes?.trim() && (
+                            <div className="text-xs text-slate-300 italic mt-1 whitespace-pre-wrap break-words leading-relaxed">
+                              {rating.notes.trim()}
+                            </div>
+                          )}
+                          {userHasRated && hasRated && (
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              {rating?.hasImage && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleOpenImageViewer(
+                                      tester.id,
+                                      tester.name,
+                                      tester.avatarColor,
+                                      tester.shortName,
+                                      rating.notes?.trim() || undefined
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-400/50 px-2.5 py-1 text-xs font-medium text-amber-300 transition-colors"
+                                >
+                                  <ImageIcon className="w-3.5 h-3.5" />
+                                  <span>Visa bild</span>
+                                </button>
+                              )}
+                              {isAuthenticated && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenReplyBoxFor((prev) =>
+                                      prev === tester.id ? null : tester.id
+                                    )
+                                  }
+                                  className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
+                                    isReplyBoxOpen
+                                      ? 'bg-slate-800 text-amber-300'
+                                      : 'text-slate-400 hover:text-amber-300 hover:bg-slate-900/80'
+                                  }`}
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isReplyBoxOpen
+                                      ? 'Avbryt svar'
+                                      : testerReplies.length > 0
+                                      ? `Svara (${testerReplies.length})`
+                                      : 'Svara'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
-                        {userHasRated && rating?.notes?.trim() && (
-                          <div className="text-xs text-slate-300 italic mt-1 whitespace-pre-wrap break-words leading-relaxed">
-                            {rating.notes.trim()}
-                          </div>
-                        )}
-                        {userHasRated && rating?.hasImage && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleOpenImageViewer(
-                                tester.id,
-                                tester.name,
-                                tester.avatarColor,
-                                tester.shortName,
-                                rating.notes?.trim() || undefined
-                              )
-                            }
-                            className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-400/50 px-2.5 py-1 text-xs font-medium text-amber-300 transition-colors"
-                          >
-                            <ImageIcon className="w-3.5 h-3.5" />
-                            <span>Visa bild</span>
-                          </button>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        {hasRated ? (
+                          userHasRated ? (
+                            <div className="flex items-baseline gap-1">
+                              <span
+                                className="text-xl font-bold font-mono tabular-nums"
+                                style={{ color: testerScoreStyle?.color }}
+                              >
+                                {rating.score.toFixed(1)}
+                              </span>
+                              <span className="text-xs text-slate-500 font-mono">/10</span>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400 italic">Dold</span>
+                          )
+                        ) : (
+                          <span className="text-xs text-slate-500 italic">Ej provat än</span>
                         )}
                       </div>
                     </div>
 
-                    <div className="text-right shrink-0">
-                      {hasRated ? (
-                        userHasRated ? (
-                          <div className="flex items-baseline gap-1">
-                            <span
-                              className="text-xl font-bold font-mono tabular-nums"
-                              style={{ color: testerScoreStyle?.color }}
+                    {/* Threaded Replies List */}
+                    {userHasRated && hasRated && testerReplies.length > 0 && (
+                      <div className="mt-3 ml-3.5 sm:ml-4 border-l-2 border-amber-500/25 pl-3.5 space-y-2.5">
+                        {testerReplies.map((reply) => {
+                          const replyAuthor =
+                            TESTERS.find((t) => t.id === reply.authorTesterId) || TESTERS[0];
+                          const canDelete = reply.authorUid === activeUserUid;
+                          const isDeletingThis = deletingReplyId === reply.id;
+
+                          return (
+                            <div
+                              key={reply.id}
+                              className="rounded-xl bg-slate-900/65 border border-slate-800/70 px-3 py-2"
                             >
-                              {rating.score.toFixed(1)}
-                            </span>
-                            <span className="text-xs text-slate-500 font-mono">/10</span>
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-slate-950"
+                                    style={{ backgroundColor: replyAuthor.avatarColor }}
+                                  >
+                                    {replyAuthor.shortName}
+                                  </span>
+                                  <span className="text-xs font-semibold text-slate-200 truncate">
+                                    {replyAuthor.name}
+                                  </span>
+                                  <span className="text-[11px] text-slate-500 shrink-0">
+                                    {formatReplyTimestamp(reply.createdAt)}
+                                  </span>
+                                </div>
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    disabled={isDeletingThis}
+                                    onClick={() => void handleRemoveReply(reply.id)}
+                                    title="Ta bort svar"
+                                    aria-label="Ta bort svar"
+                                    className="p-1 rounded-md text-slate-500 hover:text-red-400 hover:bg-red-950/30 transition-colors disabled:opacity-40 shrink-0"
+                                  >
+                                    {isDeletingThis ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                              <p className="mt-1 pl-7 text-xs text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
+                                {reply.text}
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Inline Reply Composer */}
+                    {userHasRated && hasRated && isReplyBoxOpen && (
+                      <div className="mt-3 ml-3.5 sm:ml-4 border-l-2 border-amber-500/45 pl-3.5">
+                        <textarea
+                          rows={2}
+                          autoFocus
+                          maxLength={500}
+                          disabled={isSubmittingThisReply}
+                          placeholder={`Skriv ett svar till ${tester.name}...`}
+                          value={replyDraft}
+                          onChange={(e) =>
+                            setReplyDrafts((prev) => ({
+                              ...prev,
+                              [tester.id]: e.target.value,
+                            }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                              e.preventDefault();
+                              void handleSubmitReply(tester.id);
+                            } else if (e.key === 'Escape') {
+                              setOpenReplyBoxFor(null);
+                            }
+                          }}
+                          className="w-full rounded-xl bg-slate-950 border border-slate-700/80 px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500/60 disabled:opacity-50"
+                        />
+                        <div className="mt-2 flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-500">
+                            {replyDraft.length > 350 ? `${replyDraft.length}/500` : ''}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isSubmittingThisReply}
+                              onClick={() => setOpenReplyBoxFor(null)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                            >
+                              Avbryt
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!replyDraft.trim() || isSubmittingThisReply}
+                              onClick={() => void handleSubmitReply(tester.id)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              {isSubmittingThisReply ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Send className="w-3 h-3" />
+                              )}
+                              <span>{isSubmittingThisReply ? 'Skickar...' : 'Skicka'}</span>
+                            </button>
                           </div>
-                        ) : (
-                          <span className="text-xs text-slate-400 italic">Dold</span>
-                        )
-                      ) : (
-                        <span className="text-xs text-slate-500 italic">Ej provat än</span>
-                      )}
-                    </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
           </div>
         </div>
+          </motion.div>
+        </AnimatePresence>
       </div>
 
       {/* Clear Rating Confirmation Dialog */}

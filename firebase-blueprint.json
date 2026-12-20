@@ -99,6 +99,50 @@
       },
       "required": ["calendarId", "day", "testerId", "imageDataUrl", "updatedByUid", "createdAt", "updatedAt"]
     },
+    "RatingReply": {
+      "title": "Rating Comment Reply",
+      "description": "A threaded reply posted on a tester's rating/comment for a specific calendar day.",
+      "type": "object",
+      "properties": {
+        "calendarId": {
+          "type": "string",
+          "description": "Shared calendar identifier",
+          "pattern": "^julol-2026$",
+          "maxLength": 32
+        },
+        "day": {
+          "type": "integer",
+          "description": "Calendar day from 1 to 24"
+        },
+        "targetTesterId": {
+          "type": "string",
+          "enum": ["emil", "gustav", "hanna", "ingrid", "isak", "louise", "ludwig"],
+          "description": "Profile ID of the tester whose rating/comment is being replied to"
+        },
+        "authorTesterId": {
+          "type": "string",
+          "enum": ["emil", "gustav", "hanna", "ingrid", "isak", "louise", "ludwig"],
+          "description": "Profile ID of the reply author"
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the reply author"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Reply text content"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["calendarId", "day", "targetTesterId", "authorTesterId", "authorUid", "text", "createdAt"]
+    },
     "UserProfile": {
       "title": "User Profile Preference",
       "description": "Private user preference storing the user's selected tasting profile.",
@@ -181,6 +225,10 @@
     "/ratingImages/{ratingId}": {
       "schema": { "$ref": "#/entities/RatingImage" },
       "description": "On-demand compressed photos attached to ratings, keyed by day_{day}_{testerId}."
+    },
+    "/ratingReplies/{replyId}": {
+      "schema": { "$ref": "#/entities/RatingReply" },
+      "description": "Threaded replies attached to ratings, scoped by calendarId, day, and targetTesterId."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

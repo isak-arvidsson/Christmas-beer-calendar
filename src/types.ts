@@ -34,3 +34,18 @@ export interface UserRating {
 export type DayRatings = Partial<Record<TesterId, UserRating>>;
 
 export type CalendarRatings = Record<number, DayRatings>;
+
+export interface RatingReply {
+  id: string;
+  day: number;
+  targetTesterId: TesterId;
+  authorTesterId: TesterId;
+  authorUid: string;
+  text: string;
+  createdAt: string;
+  createdAtMs: number;
+}
+
+export type DayReplies = Partial<Record<TesterId, RatingReply[]>>;
+
+export type CalendarReplies = Record<number, DayReplies>;

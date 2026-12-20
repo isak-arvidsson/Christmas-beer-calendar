@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
+import { motion, LayoutGroup } from 'motion/react';
 import {
   Calendar,
   Award,
   Beer,
+  Sparkles,
   LogOut,
   X,
 } from 'lucide-react';
@@ -13,14 +15,28 @@ import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { PushNotificationsSection } from './PushNotificationsSection.tsx';
 import { usePushNotifications } from '../hooks/usePushNotifications.ts';
 
+type NavView = 'calendar' | 'day' | 'leaderboard' | 'profile';
+
 interface HeaderProps {
-  currentView: 'calendar' | 'day' | 'leaderboard';
-  onNavigate: (view: 'calendar' | 'day' | 'leaderboard') => void;
+  currentView: NavView;
+  onNavigate: (view: NavView) => void;
   activeTesterId: TesterId;
   activeUserUid: string;
   selectedDay: number;
   onSignOut: () => void;
 }
+
+const NAV_ITEMS: {
+  id: NavView;
+  label: string;
+  mobileLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: 'day', label: 'Dagens lucka', mobileLabel: 'Lucka', icon: Beer },
+  { id: 'calendar', label: 'Kalender', mobileLabel: 'Kalender', icon: Calendar },
+  { id: 'leaderboard', label: 'Topplista', mobileLabel: 'Topplista', icon: Award },
+  { id: 'profile', label: 'Min smakprofil', mobileLabel: 'Smakprofil', icon: Sparkles },
+];
 
 export const Header: React.FC<HeaderProps> = ({
   currentView,
@@ -56,59 +72,72 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="mx-auto flex md:grid md:grid-cols-[1fr_auto_1fr] max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           {/* Zone 1: Single text element wordmark */}
           <div className="flex items-center justify-start">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.96 }}
               onClick={() => onNavigate('day')}
               className="group flex items-center gap-2.5 text-left text-base sm:text-lg md:text-xl font-bold tracking-tight text-amber-100 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 font-cinzel"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30 group-hover:bg-amber-500/30">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30 group-hover:bg-amber-500/30 transition-colors">
                 🎄
               </span>
               <span>Julölskalendern</span>
-            </button>
+            </motion.button>
           </div>
 
-          {/* Zone 2: 3 centered navigation links */}
-          <nav className="hidden md:flex items-center justify-center gap-6 lg:gap-10 text-sm font-medium text-slate-300">
-            <button
-              type="button"
-              onClick={() => onNavigate('day')}
-              className={`flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 hover:text-amber-400 ${
-                currentView === 'day' ? 'text-amber-400 font-semibold border-b-2 border-amber-400 pb-0.5' : 'text-slate-300'
-              }`}
-            >
-              <Beer className="w-4 h-4" />
-              <span>Dagens lucka</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('calendar')}
-              className={`flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 hover:text-amber-400 ${
-                currentView === 'calendar' ? 'text-amber-400 font-semibold border-b-2 border-amber-400 pb-0.5' : 'text-slate-300'
-              }`}
-            >
-              <Calendar className="w-4 h-4" />
-              <span>Kalender</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('leaderboard')}
-              className={`flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 hover:text-amber-400 ${
-                currentView === 'leaderboard' ? 'text-amber-400 font-semibold border-b-2 border-amber-400 pb-0.5' : 'text-slate-300'
-              }`}
-            >
-              <Award className="w-4 h-4" />
-              <span>Topplista</span>
-            </button>
-          </nav>
+          {/* Zone 2: 4 centered navigation links with spring-sliding active glow */}
+          <LayoutGroup id="desktop-nav">
+            <nav className="hidden md:flex items-center justify-center gap-1.5 lg:gap-2 text-sm font-medium text-slate-300">
+              {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+                const isActive = currentView === id;
+                return (
+                  <motion.button
+                    key={id}
+                    type="button"
+                    onClick={() => onNavigate(id)}
+                    whileTap={{ scale: 0.94 }}
+                    className={`relative flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive ? 'text-amber-300 font-semibold' : 'text-slate-300 hover:text-amber-200'
+                    }`}
+                  >
+                    {isActive && (
+                      <>
+                        <motion.span
+                          layoutId="desktop-nav-active-bg"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-xl bg-amber-500/12 border border-amber-400/25 shadow-[inset_0_1px_0_rgba(251,191,36,0.18)]"
+                        />
+                        <motion.span
+                          layoutId="desktop-nav-active-bar"
+                          transition={{ type: 'spring', stiffness: 460, damping: 30 }}
+                          className="absolute -bottom-[13px] left-3 right-3 h-[2.5px] rounded-full bg-gradient-to-r from-amber-300 via-amber-400 to-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.85)]"
+                        />
+                      </>
+                    )}
+                    <motion.span
+                      className="relative z-10 flex items-center"
+                      animate={
+                        isActive
+                          ? { scale: [1, 1.22, 1.05], rotate: [0, -10, 6, 0] }
+                          : { scale: 1, rotate: 0 }
+                      }
+                      transition={{ duration: 0.36, ease: 'easeOut' }}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </motion.span>
+                    <span className="relative z-10">{label}</span>
+                  </motion.button>
+                );
+              })}
+            </nav>
+          </LayoutGroup>
 
           {/* Zone 3: Install PWA Button + Profile Button (opens profile, notification settings & sign-out) */}
           <div className="flex items-center justify-end gap-2">
             <PWAInstallButton compact />
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.96 }}
               onClick={handleOpenProfile}
               title={`Inloggad som ${activeTester.name}. Klicka för profil, notiser och utloggning.`}
               className="flex items-center gap-2 rounded-xl bg-slate-900/90 px-2.5 sm:px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-200 border border-slate-700/80 hover:border-amber-500/50 hover:bg-slate-800 transition-all shadow-sm whitespace-nowrap shrink-0"
@@ -121,43 +150,56 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
               <span className="hidden lg:inline text-slate-400">Provar:</span>
               <span className="font-semibold text-white">{activeTester.name}</span>
-            </button>
+            </motion.button>
           </div>
         </div>
 
-        {/* Mobile Sub-Navigation Bar */}
-        <nav className="grid grid-cols-3 md:hidden border-t border-slate-900 bg-[#0c1412]/95 px-2 py-2 text-xs">
-          <button
-            type="button"
-            onClick={() => onNavigate('day')}
-            className={`flex flex-col items-center justify-center gap-1 py-1 px-2 rounded-lg text-center ${
-              currentView === 'day' ? 'text-amber-400 font-semibold' : 'text-slate-400'
-            }`}
-          >
-            <Beer className="w-4 h-4" />
-            <span>Dagens lucka</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('calendar')}
-            className={`flex flex-col items-center justify-center gap-1 py-1 px-2 rounded-lg text-center ${
-              currentView === 'calendar' ? 'text-amber-400 font-semibold' : 'text-slate-400'
-            }`}
-          >
-            <Calendar className="w-4 h-4" />
-            <span>Kalender</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('leaderboard')}
-            className={`flex flex-col items-center justify-center gap-1 py-1 px-2 rounded-lg text-center ${
-              currentView === 'leaderboard' ? 'text-amber-400 font-semibold' : 'text-slate-400'
-            }`}
-          >
-            <Award className="w-4 h-4" />
-            <span>Topplista</span>
-          </button>
-        </nav>
+        {/* Mobile Sub-Navigation Bar with spring-sliding indicator */}
+        <LayoutGroup id="mobile-nav">
+          <nav className="grid grid-cols-4 gap-1 md:hidden border-t border-slate-900 bg-[#0c1412]/95 px-2 py-1.5 text-[11px]">
+            {NAV_ITEMS.map(({ id, mobileLabel, icon: Icon }) => {
+              const isActive = currentView === id;
+              return (
+                <motion.button
+                  key={id}
+                  type="button"
+                  onClick={() => onNavigate(id)}
+                  whileTap={{ scale: 0.92 }}
+                  className={`relative flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-xl text-center transition-colors ${
+                    isActive ? 'text-amber-300 font-semibold' : 'text-slate-400'
+                  }`}
+                >
+                  {isActive && (
+                    <>
+                      <motion.span
+                        layoutId="mobile-nav-active-bg"
+                        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                        className="absolute inset-0 rounded-xl bg-amber-500/12 border border-amber-400/25"
+                      />
+                      <motion.span
+                        layoutId="mobile-nav-active-bar"
+                        transition={{ type: 'spring', stiffness: 460, damping: 30 }}
+                        className="absolute -top-[7px] left-4 right-4 h-[2px] rounded-full bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]"
+                      />
+                    </>
+                  )}
+                  <motion.span
+                    className="relative z-10 flex items-center"
+                    animate={
+                      isActive
+                        ? { scale: [1, 1.24, 1.06], rotate: [0, -10, 6, 0] }
+                        : { scale: 1, rotate: 0 }
+                    }
+                    transition={{ duration: 0.36, ease: 'easeOut' }}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </motion.span>
+                  <span className="relative z-10">{mobileLabel}</span>
+                </motion.button>
+              );
+            })}
+          </nav>
+        </LayoutGroup>
       </header>
 
       {/* Unified Profile, Push Notifications & Sign-Out Modal */}

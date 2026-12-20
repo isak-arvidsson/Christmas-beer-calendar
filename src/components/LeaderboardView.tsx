@@ -2,18 +2,16 @@ import React, { useState, useMemo } from 'react';
 import {
   Trophy,
   Crown,
-  Medal,
-  Flame,
-  ArrowUpDown,
-  Sparkles,
-  Award,
+  ThumbsDown,
+  Users,
   ChevronRight,
-  Beer,
 } from 'lucide-react';
 import { BeerDay, CalendarRatings, TesterId } from '../types.ts';
 import { TESTERS } from '../data/initialBeers.ts';
 import { computeDayRatingStats, getScoreStyle } from '../utils/colors.ts';
 import { BeerBottleIllustration } from './BeerBottleIllustration.tsx';
+
+type LeaderboardMode = 'best' | 'worst' | 'testers';
 
 interface LeaderboardViewProps {
   beers: BeerDay[];
@@ -28,9 +26,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   activeTesterId,
   onSelectDay,
 }) => {
-  const [sortOption, setSortOption] = useState<
-    'average' | 'count' | 'highest-single' | TesterId
-  >('average');
+  const [activeMode, setActiveMode] = useState<LeaderboardMode>('best');
 
   // Compute stats for all beers
   const beerStatsList = useMemo(() => {
@@ -47,10 +43,9 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     });
   }, [beers, ratings, activeTesterId]);
 
-  // Sort according to active selection (beers not rated by current user stay below & sorted by day so hidden scores never leak)
-  const sortedBeers = useMemo(() => {
+  // All beers sorted permanently by descending average score (unrated by current user stay below & sorted by day so hidden scores never leak)
+  const sortedBeersDesc = useMemo(() => {
     const list = [...beerStatsList];
-
     list.sort((a, b) => {
       if (a.userHasRated !== b.userHasRated) {
         return a.userHasRated ? -1 : 1;
@@ -58,198 +53,446 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       if (!a.userHasRated && !b.userHasRated) {
         return a.beer.day - b.beer.day;
       }
-
-      if (sortOption === 'average') {
-        const avgA = a.stats.average ?? -1;
-        const avgB = b.stats.average ?? -1;
-        if (avgB !== avgA) return avgB - avgA;
-        return b.stats.count - a.stats.count;
-      }
-      if (sortOption === 'count') {
-        if (b.stats.count !== a.stats.count) return b.stats.count - a.stats.count;
-        return (b.stats.average ?? -1) - (a.stats.average ?? -1);
-      }
-      if (sortOption === 'highest-single') {
-        const highA = a.stats.highScore ?? -1;
-        const highB = b.stats.highScore ?? -1;
-        return highB - highA;
-      }
-      // Individual tester sorts
-      const tA = a.dayRating[sortOption]?.score ?? -1;
-      const tB = b.dayRating[sortOption]?.score ?? -1;
-      return tB - tA;
+      const avgA = a.stats.average ?? -1;
+      const avgB = b.stats.average ?? -1;
+      if (avgB !== avgA) return avgB - avgA;
+      if (b.stats.count !== a.stats.count) return b.stats.count - a.stats.count;
+      return a.beer.day - b.beer.day;
     });
-
     return list;
-  }, [beerStatsList, sortOption]);
+  }, [beerStatsList]);
 
-  // Top 3 Podium (only from beers the current user has rated)
-  const ratedBeers = sortedBeers.filter((item) => item.userHasRated && item.stats.average !== null);
-  const top1 = ratedBeers[0];
-  const top2 = ratedBeers[1];
-  const top3 = ratedBeers[2];
+  // Rated beers by descending average (for Topp 3 bästa)
+  const ratedBeersDesc = useMemo(
+    () => sortedBeersDesc.filter((item) => item.userHasRated && item.stats.average !== null),
+    [sortedBeersDesc]
+  );
+
+  // Rated beers by ascending average (for Topp 3 sämsta)
+  const ratedBeersAsc = useMemo(() => {
+    const list = [...ratedBeersDesc];
+    list.sort((a, b) => {
+      const avgA = a.stats.average ?? 99;
+      const avgB = b.stats.average ?? 99;
+      if (avgA !== avgB) return avgA - avgB;
+      if (b.stats.count !== a.stats.count) return b.stats.count - a.stats.count;
+      return a.beer.day - b.beer.day;
+    });
+    return list;
+  }, [ratedBeersDesc]);
+
+  // Average score per tester sorted descending
+  const testerLeaderboard = useMemo(() => {
+    return TESTERS.map((tester) => {
+      let sum = 0;
+      let count = 0;
+      let highest: number | null = null;
+      let lowest: number | null = null;
+
+      for (const beer of beers) {
+        const score = ratings[beer.day]?.[tester.id]?.score;
+        if (typeof score === 'number') {
+          sum += score;
+          count += 1;
+          highest = highest === null ? score : Math.max(highest, score);
+          lowest = lowest === null ? score : Math.min(lowest, score);
+        }
+      }
+
+      const average = count > 0 ? sum / count : null;
+      return {
+        tester,
+        count,
+        average,
+        highest,
+        lowest,
+      };
+    }).sort((a, b) => {
+      if (a.average === null && b.average === null) return a.tester.name.localeCompare(b.tester.name);
+      if (a.average === null) return 1;
+      if (b.average === null) return -1;
+      if (b.average !== a.average) return b.average - a.average;
+      return b.count - a.count;
+    });
+  }, [beers, ratings]);
+
+  const top1 = ratedBeersDesc[0];
+  const top2 = ratedBeersDesc[1];
+  const top3 = ratedBeersDesc[2];
+
+  const worst1 = ratedBeersAsc[0];
+  const worst2 = ratedBeersAsc[1];
+  const worst3 = ratedBeersAsc[2];
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-      {/* Title */}
-      <div className="text-center max-w-2xl mx-auto mb-8">
+      {/* View Mode Switcher */}
+      <div className="flex flex-col items-center gap-4 mb-10">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 text-xs font-semibold uppercase tracking-wider">
           <Trophy className="w-3.5 h-3.5" />
           Julens Stora Topplista
         </div>
+
+        <div
+          role="tablist"
+          aria-label="Välj vy i topplistan"
+          className="inline-flex flex-wrap justify-center items-center gap-1.5 p-1.5 rounded-2xl bg-[#14201c] border border-amber-950/50 shadow-lg"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'best'}
+            onClick={() => setActiveMode('best')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-all whitespace-nowrap ${
+              activeMode === 'best'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+            }`}
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            <span>Topp 3 bästa</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'worst'}
+            onClick={() => setActiveMode('worst')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-all whitespace-nowrap ${
+              activeMode === 'worst'
+                ? 'bg-sky-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+            }`}
+          >
+            <ThumbsDown className="w-3.5 h-3.5" />
+            <span>Topp 3 sämsta</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'testers'}
+            onClick={() => setActiveMode('testers')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-all whitespace-nowrap ${
+              activeMode === 'testers'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Snitt per användare</span>
+          </button>
+        </div>
       </div>
 
-      {/* Top 3 Festive Podium */}
-      {ratedBeers.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 lg:gap-6 mb-12 items-end max-w-4xl mx-auto">
-          {/* Silver - 2nd Place */}
-          {top2 ? (
-            <div
-              onClick={() => onSelectDay(top2.beer.day)}
-              role="button"
-              tabIndex={0}
-              className="order-2 md:order-1 rounded-2xl bg-[#14201c] p-5 border border-slate-700/60 hover:border-slate-400 transition-all cursor-pointer text-center relative shadow-xl"
-            >
-              <div className="absolute -top-3 left-1/2 -translate-x-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-slate-300 text-slate-950 font-bold text-xs shadow-md">
-                2
-              </div>
-              <div className="flex justify-center pt-2">
-                <BeerBottleIllustration beer={top2.beer} size="sm" />
-              </div>
-              <div className="mt-3">
-                <span className="text-[11px] text-amber-400 uppercase font-semibold">
-                  Dag {top2.beer.day} · {top2.beer.brewery}
-                </span>
-                <h3 className="text-base font-bold text-white line-clamp-1">{top2.beer.name}</h3>
-                <div className="text-2xl font-extrabold text-slate-200 font-mono mt-1">
-                  {top2.stats.formattedAverage} <span className="text-xs text-slate-500">/10</span>
+      {/* Selected Mode Content */}
+      {activeMode === 'best' && (
+        ratedBeersDesc.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 lg:gap-6 mb-12 items-end max-w-4xl mx-auto">
+            {/* Silver - 2nd Place */}
+            {top2 ? (
+              <div
+                onClick={() => onSelectDay(top2.beer.day)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && onSelectDay(top2.beer.day)}
+                className="order-2 md:order-1 rounded-2xl bg-[#14201c] p-5 border border-slate-700/60 hover:border-slate-400 transition-all cursor-pointer text-center relative shadow-xl"
+              >
+                <div className="absolute -top-3 left-1/2 -translate-x-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-slate-300 text-slate-950 font-bold text-xs shadow-md">
+                  2
+                </div>
+                <div className="flex justify-center pt-2">
+                  <BeerBottleIllustration beer={top2.beer} size="sm" />
+                </div>
+                <div className="mt-3">
+                  <span className="text-[11px] text-amber-400 uppercase font-semibold">
+                    Dag {top2.beer.day} · {top2.beer.brewery}
+                  </span>
+                  <h3 className="text-base font-bold text-white line-clamp-1">{top2.beer.name}</h3>
+                  <div className="text-2xl font-extrabold text-slate-200 font-mono mt-1">
+                    {top2.stats.formattedAverage} <span className="text-xs text-slate-500">/10</span>
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : (
-            <div className="order-2 md:order-1 p-6 text-center text-slate-600 border border-dashed border-slate-800 rounded-2xl text-xs">
-              2:a plats ledig
-            </div>
-          )}
+            ) : (
+              <div className="order-2 md:order-1 p-6 text-center text-slate-600 border border-dashed border-slate-800 rounded-2xl text-xs">
+                2:a plats ledig
+              </div>
+            )}
 
-          {/* Gold - 1st Place Champion */}
-          {top1 && (
-            <div
-              onClick={() => onSelectDay(top1.beer.day)}
-              role="button"
-              tabIndex={0}
-              className="order-1 md:order-2 rounded-2xl bg-gradient-to-b from-amber-950/40 via-[#14201c] to-[#14201c] p-6 border-2 border-amber-500/60 hover:border-amber-400 transition-all cursor-pointer text-center relative shadow-2xl scale-105 z-10"
-            >
-              <div className="absolute -top-5 left-1/2 -translate-x-1/2 flex items-center justify-center gap-1 px-3 py-1 rounded-full bg-gradient-to-r from-amber-400 to-amber-600 text-slate-950 font-extrabold text-xs shadow-lg">
-                <Crown className="w-3.5 h-3.5 fill-current" />
-                <span>1:a Plats</span>
-              </div>
-              <div className="flex justify-center pt-3">
-                <BeerBottleIllustration beer={top1.beer} size="md" />
-              </div>
-              <div className="mt-3">
-                <span className="text-xs text-amber-300 uppercase font-bold tracking-wider">
-                  Dag {top1.beer.day} · {top1.beer.brewery}
-                </span>
-                <h2 className="text-lg font-bold text-white line-clamp-1">{top1.beer.name}</h2>
-                <div className="text-3xl font-extrabold text-amber-400 font-mono mt-1">
-                  {top1.stats.formattedAverage} <span className="text-xs text-slate-500">/10</span>
+            {/* Gold - 1st Place Champion */}
+            {top1 && (
+              <div
+                onClick={() => onSelectDay(top1.beer.day)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && onSelectDay(top1.beer.day)}
+                className="order-1 md:order-2 rounded-2xl bg-gradient-to-b from-amber-950/40 via-[#14201c] to-[#14201c] p-6 border-2 border-amber-500/60 hover:border-amber-400 transition-all cursor-pointer text-center relative shadow-2xl md:scale-105 z-10"
+              >
+                <div className="absolute -top-4 left-1/2 -translate-x-1/2 flex items-center justify-center gap-1 px-3 py-1 rounded-full bg-gradient-to-r from-amber-400 to-amber-600 text-slate-950 font-extrabold text-xs shadow-lg whitespace-nowrap">
+                  <Crown className="w-3.5 h-3.5 fill-current" />
+                  <span>1:a plats</span>
                 </div>
-                <div className="text-[11px] text-emerald-400 mt-1 font-medium">
-                  {top1.stats.count}/{top1.stats.totalTesters} provsmakare har satt betyg
+                <div className="flex justify-center pt-3">
+                  <BeerBottleIllustration beer={top1.beer} size="md" />
+                </div>
+                <div className="mt-3">
+                  <span className="text-xs text-amber-300 uppercase font-bold tracking-wider">
+                    Dag {top1.beer.day} · {top1.beer.brewery}
+                  </span>
+                  <h2 className="text-lg font-bold text-white line-clamp-1">{top1.beer.name}</h2>
+                  <div className="text-3xl font-extrabold text-amber-400 font-mono mt-1">
+                    {top1.stats.formattedAverage} <span className="text-xs text-slate-500">/10</span>
+                  </div>
+                  <div className="text-[11px] text-emerald-400 mt-1 font-medium">
+                    {top1.stats.count}/{top1.stats.totalTesters} provsmakare har satt betyg
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {/* Bronze - 3rd Place */}
-          {top3 ? (
-            <div
-              onClick={() => onSelectDay(top3.beer.day)}
-              role="button"
-              tabIndex={0}
-              className="order-3 rounded-2xl bg-[#14201c] p-5 border border-amber-900/40 hover:border-amber-700 transition-all cursor-pointer text-center relative shadow-xl"
-            >
-              <div className="absolute -top-3 left-1/2 -translate-x-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-amber-700 text-white font-bold text-xs shadow-md">
-                3
-              </div>
-              <div className="flex justify-center pt-2">
-                <BeerBottleIllustration beer={top3.beer} size="sm" />
-              </div>
-              <div className="mt-3">
-                <span className="text-[11px] text-amber-400 uppercase font-semibold">
-                  Dag {top3.beer.day} · {top3.beer.brewery}
-                </span>
-                <h3 className="text-base font-bold text-white line-clamp-1">{top3.beer.name}</h3>
-                <div className="text-2xl font-extrabold text-amber-600 font-mono mt-1">
-                  {top3.stats.formattedAverage} <span className="text-xs text-slate-500">/10</span>
+            {/* Bronze - 3rd Place */}
+            {top3 ? (
+              <div
+                onClick={() => onSelectDay(top3.beer.day)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && onSelectDay(top3.beer.day)}
+                className="order-3 rounded-2xl bg-[#14201c] p-5 border border-amber-900/40 hover:border-amber-700 transition-all cursor-pointer text-center relative shadow-xl"
+              >
+                <div className="absolute -top-3 left-1/2 -translate-x-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-amber-700 text-white font-bold text-xs shadow-md">
+                  3
+                </div>
+                <div className="flex justify-center pt-2">
+                  <BeerBottleIllustration beer={top3.beer} size="sm" />
+                </div>
+                <div className="mt-3">
+                  <span className="text-[11px] text-amber-400 uppercase font-semibold">
+                    Dag {top3.beer.day} · {top3.beer.brewery}
+                  </span>
+                  <h3 className="text-base font-bold text-white line-clamp-1">{top3.beer.name}</h3>
+                  <div className="text-2xl font-extrabold text-amber-600 font-mono mt-1">
+                    {top3.stats.formattedAverage} <span className="text-xs text-slate-500">/10</span>
+                  </div>
                 </div>
               </div>
+            ) : (
+              <div className="order-3 p-6 text-center text-slate-600 border border-dashed border-slate-800 rounded-2xl text-xs">
+                3:e plats ledig
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="max-w-md mx-auto mb-12 p-6 rounded-2xl bg-[#14201c] border border-slate-800 text-center text-slate-400 text-sm">
+            Du har inte betygsatt några öl än! Öppna Dagens lucka eller Kalendern för att sätta ditt första betyg och avslöja topplistan.
+          </div>
+        )
+      )}
+
+      {activeMode === 'worst' && (
+        ratedBeersAsc.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 lg:gap-6 mb-12 items-end max-w-4xl mx-auto">
+            {/* 2nd Worst */}
+            {worst2 ? (
+              <div
+                onClick={() => onSelectDay(worst2.beer.day)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && onSelectDay(worst2.beer.day)}
+                className="order-2 md:order-1 rounded-2xl bg-[#14201c] p-5 border border-sky-900/50 hover:border-sky-500/60 transition-all cursor-pointer text-center relative shadow-xl"
+              >
+                <div className="absolute -top-3 left-1/2 -translate-x-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-sky-700 text-white font-bold text-xs shadow-md">
+                  2
+                </div>
+                <div className="flex justify-center pt-2">
+                  <BeerBottleIllustration beer={worst2.beer} size="sm" />
+                </div>
+                <div className="mt-3">
+                  <span className="text-[11px] text-sky-400 uppercase font-semibold">
+                    Dag {worst2.beer.day} · {worst2.beer.brewery}
+                  </span>
+                  <h3 className="text-base font-bold text-white line-clamp-1">{worst2.beer.name}</h3>
+                  <div className="text-2xl font-extrabold text-sky-300 font-mono mt-1">
+                    {worst2.stats.formattedAverage} <span className="text-xs text-slate-500">/10</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="order-2 md:order-1 p-6 text-center text-slate-600 border border-dashed border-slate-800 rounded-2xl text-xs">
+                2:a bottenplats ledig
+              </div>
+            )}
+
+            {/* 1st Worst */}
+            {worst1 && (
+              <div
+                onClick={() => onSelectDay(worst1.beer.day)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && onSelectDay(worst1.beer.day)}
+                className="order-1 md:order-2 rounded-2xl bg-gradient-to-b from-sky-950/45 via-[#14201c] to-[#14201c] p-6 border-2 border-sky-500/60 hover:border-sky-400 transition-all cursor-pointer text-center relative shadow-2xl md:scale-105 z-10"
+              >
+                <div className="absolute -top-4 left-1/2 -translate-x-1/2 flex items-center justify-center gap-1 px-3 py-1 rounded-full bg-gradient-to-r from-sky-400 to-sky-600 text-slate-950 font-extrabold text-xs shadow-lg whitespace-nowrap">
+                  <ThumbsDown className="w-3.5 h-3.5" />
+                  <span>Lägst betyg</span>
+                </div>
+                <div className="flex justify-center pt-3">
+                  <BeerBottleIllustration beer={worst1.beer} size="md" />
+                </div>
+                <div className="mt-3">
+                  <span className="text-xs text-sky-300 uppercase font-bold tracking-wider">
+                    Dag {worst1.beer.day} · {worst1.beer.brewery}
+                  </span>
+                  <h2 className="text-lg font-bold text-white line-clamp-1">{worst1.beer.name}</h2>
+                  <div className="text-3xl font-extrabold text-sky-400 font-mono mt-1">
+                    {worst1.stats.formattedAverage} <span className="text-xs text-slate-500">/10</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1 font-medium">
+                    {worst1.stats.count}/{worst1.stats.totalTesters} provsmakare har satt betyg
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 3rd Worst */}
+            {worst3 ? (
+              <div
+                onClick={() => onSelectDay(worst3.beer.day)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && onSelectDay(worst3.beer.day)}
+                className="order-3 rounded-2xl bg-[#14201c] p-5 border border-slate-800 hover:border-sky-700/70 transition-all cursor-pointer text-center relative shadow-xl"
+              >
+                <div className="absolute -top-3 left-1/2 -translate-x-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-slate-700 text-slate-200 font-bold text-xs shadow-md">
+                  3
+                </div>
+                <div className="flex justify-center pt-2">
+                  <BeerBottleIllustration beer={worst3.beer} size="sm" />
+                </div>
+                <div className="mt-3">
+                  <span className="text-[11px] text-sky-400 uppercase font-semibold">
+                    Dag {worst3.beer.day} · {worst3.beer.brewery}
+                  </span>
+                  <h3 className="text-base font-bold text-white line-clamp-1">{worst3.beer.name}</h3>
+                  <div className="text-2xl font-extrabold text-sky-400/80 font-mono mt-1">
+                    {worst3.stats.formattedAverage} <span className="text-xs text-slate-500">/10</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="order-3 p-6 text-center text-slate-600 border border-dashed border-slate-800 rounded-2xl text-xs">
+                3:e bottenplats ledig
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="max-w-md mx-auto mb-12 p-6 rounded-2xl bg-[#14201c] border border-slate-800 text-center text-slate-400 text-sm">
+            Du har inte betygsatt några öl än! Öppna Dagens lucka eller Kalendern för att sätta ditt första betyg och avslöja bottenlistan.
+          </div>
+        )
+      )}
+
+      {activeMode === 'testers' && (
+        <div className="max-w-3xl mx-auto mb-12 rounded-2xl bg-[#14201c] border border-amber-950/40 shadow-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between gap-2 bg-slate-950/40">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-amber-400" />
+              <h2 className="text-sm font-bold text-white">Snittbetyg per användare</h2>
             </div>
-          ) : (
-            <div className="order-3 p-6 text-center text-slate-600 border border-dashed border-slate-800 rounded-2xl text-xs">
-              3:e plats ledig
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="max-w-md mx-auto mb-10 p-6 rounded-2xl bg-[#14201c] border border-slate-800 text-center text-slate-400 text-sm">
-          Du har inte betygsatt några öl än! Öppna Dagens lucka eller Kalendern för att sätta ditt första betyg och avslöja topplistan.
+            <span className="text-xs text-slate-400">Högst till lägst</span>
+          </div>
+
+          <div className="divide-y divide-slate-800/60">
+            {testerLeaderboard.map((entry, idx) => {
+              const { tester, count, average } = entry;
+              const style = average !== null ? getScoreStyle(average) : null;
+              const barPercent = average !== null ? Math.min(100, Math.max(0, (average / 10) * 100)) : 0;
+
+              return (
+                <div
+                  key={tester.id}
+                  className="px-5 py-4 flex items-center gap-4 hover:bg-slate-800/30 transition-colors"
+                >
+                  {/* Rank */}
+                  <div className="w-7 shrink-0 text-center font-mono tabular-nums">
+                    {average === null ? (
+                      <span className="text-slate-600 text-xs">–</span>
+                    ) : idx === 0 ? (
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-amber-500/20 text-amber-400 text-xs font-bold border border-amber-500/40">
+                        1
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 text-xs font-semibold">#{idx + 1}</span>
+                    )}
+                  </div>
+
+                  {/* Avatar & Name + Score Bar */}
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <span
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-slate-950 shadow-sm"
+                      style={{ backgroundColor: tester.avatarColor }}
+                    >
+                      {tester.shortName}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-bold text-sm text-white truncate">
+                            {tester.name}
+                          </span>
+                          {tester.id === activeTesterId && (
+                            <span className="text-[10px] text-amber-400 uppercase tracking-wider font-medium shrink-0">
+                              (du)
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs text-slate-400 font-mono tabular-nums shrink-0">
+                          {count}/{beers.length} öl
+                        </span>
+                      </div>
+                      <div className="mt-2 h-2 w-full rounded-full bg-slate-900 overflow-hidden border border-slate-800/80">
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{
+                            width: `${barPercent}%`,
+                            backgroundColor: style?.color ?? '#475569',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Average Score Badge */}
+                  <div className="text-right shrink-0 w-16">
+                    {average !== null ? (
+                      <div
+                        className="inline-block px-2.5 py-1 rounded-lg text-sm font-extrabold font-mono tabular-nums"
+                        style={{
+                          backgroundColor: style?.bgSubtle,
+                          color: style?.color,
+                          border: `1px solid ${style?.borderColor}`,
+                        }}
+                      >
+                        {average.toFixed(2)}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-slate-600 font-mono">–</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* Sorting Tabs Bar */}
-      <div className="flex items-center justify-between gap-4 mb-4 pb-3 border-b border-slate-800 flex-wrap">
-        <div className="flex items-center gap-2 text-xs text-slate-400 font-medium">
-          <ArrowUpDown className="w-3.5 h-3.5" />
-          <span>Sortera efter:</span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-900 rounded-xl border border-slate-800">
-          <button
-            type="button"
-            onClick={() => setSortOption('average')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              sortOption === 'average'
-                ? 'bg-amber-500 text-slate-950 font-bold'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Snittbetyg
-          </button>
-          <button
-            type="button"
-            onClick={() => setSortOption('highest-single')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              sortOption === 'highest-single'
-                ? 'bg-amber-500 text-slate-950 font-bold'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Högsta singelbetyg
-          </button>
-          {TESTERS.map((tester) => (
-            <button
-              key={tester.id}
-              type="button"
-              onClick={() => setSortOption(tester.id as any)}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                sortOption === tester.id
-                  ? 'bg-amber-500 text-slate-950 font-bold'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <span
-                className="w-2 h-2 rounded-full inline-block"
-                style={{ backgroundColor: tester.avatarColor }}
-              />
-              {tester.name}s topp
-            </button>
-          ))}
-        </div>
+      {/* Full Beer Rankings Section Header */}
+      <div className="flex items-center justify-between gap-4 mb-3">
+        <h2 className="text-base font-bold text-white">Alla öl</h2>
+        <span className="text-xs text-slate-400">Sorterat efter fallande snittbetyg</span>
       </div>
 
-      {/* Complete Rankings Table */}
+      {/* Complete Rankings Table (always descending by average score) */}
       <div className="overflow-hidden rounded-2xl bg-[#14201c] border border-amber-950/40 shadow-xl">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-slate-200">
@@ -275,7 +518,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 font-sans">
-              {sortedBeers.map((item, index) => {
+              {sortedBeersDesc.map((item, index) => {
                 const { beer, dayRating, stats, userHasRated } = item;
                 const scoreStyle = userHasRated && stats.average !== null ? getScoreStyle(stats.average) : null;
                 const isTop3 = index < 3 && userHasRated && stats.average !== null;
