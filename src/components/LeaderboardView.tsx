@@ -5,6 +5,8 @@ import {
   ThumbsDown,
   Users,
   ChevronRight,
+  ArrowDown,
+  ArrowUp,
 } from 'lucide-react';
 import { BeerDay, CalendarRatings, TesterId } from '../types.ts';
 import { TESTERS } from '../data/initialBeers.ts';
@@ -12,6 +14,8 @@ import { computeDayRatingStats, getScoreStyle } from '../utils/colors.ts';
 import { BeerBottleIllustration } from './BeerBottleIllustration.tsx';
 
 type LeaderboardMode = 'best' | 'worst' | 'testers';
+type TableSortKey = 'average' | TesterId;
+type SortDirection = 'desc' | 'asc';
 
 interface LeaderboardViewProps {
   beers: BeerDay[];
@@ -27,6 +31,17 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   onSelectDay,
 }) => {
   const [activeMode, setActiveMode] = useState<LeaderboardMode>('best');
+  const [sortKey, setSortKey] = useState<TableSortKey>('average');
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+
+  const handleToggleSort = (key: TableSortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortKey(key);
+      setSortDir('desc');
+    }
+  };
 
   // Compute stats for all beers
   const beerStatsList = useMemo(() => {
@@ -61,6 +76,56 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     });
     return list;
   }, [beerStatsList]);
+
+  // Table beers sorted by selected column (Snitt or a specific tester) and direction
+  const tableBeers = useMemo(() => {
+    const list = [...beerStatsList];
+    list.sort((a, b) => {
+      // Keep beers the current user hasn't rated at the bottom in day order so hidden scores never leak
+      if (a.userHasRated !== b.userHasRated) {
+        return a.userHasRated ? -1 : 1;
+      }
+      if (!a.userHasRated && !b.userHasRated) {
+        return a.beer.day - b.beer.day;
+      }
+
+      if (sortKey === 'average') {
+        const avgA = a.stats.average;
+        const avgB = b.stats.average;
+        if (avgA === null && avgB === null) return a.beer.day - b.beer.day;
+        if (avgA === null) return 1;
+        if (avgB === null) return -1;
+        if (avgA !== avgB) {
+          return sortDir === 'desc' ? avgB - avgA : avgA - avgB;
+        }
+        if (b.stats.count !== a.stats.count) return b.stats.count - a.stats.count;
+        return a.beer.day - b.beer.day;
+      }
+
+      // Sorting by a specific tester's score
+      const scoreA = a.dayRating[sortKey]?.score;
+      const scoreB = b.dayRating[sortKey]?.score;
+      const hasA = typeof scoreA === 'number';
+      const hasB = typeof scoreB === 'number';
+
+      // Always keep beers this tester hasn't rated below beers they have rated
+      if (hasA !== hasB) {
+        return hasA ? -1 : 1;
+      }
+      if (hasA && hasB && scoreA !== scoreB) {
+        return sortDir === 'desc' ? scoreB - scoreA : scoreA - scoreB;
+      }
+
+      // Tie-break by overall average descending, then day
+      const avgA = a.stats.average ?? -1;
+      const avgB = b.stats.average ?? -1;
+      if (avgB !== avgA) return avgB - avgA;
+      return a.beer.day - b.beer.day;
+    });
+    return list;
+  }, [beerStatsList, sortKey, sortDir]);
+
+  const activeSortTester = sortKey === 'average' ? null : TESTERS.find((t) => t.id === sortKey) ?? null;
 
   // Rated beers by descending average (for Topp 3 bästa)
   const ratedBeersDesc = useMemo(
@@ -487,12 +552,34 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       )}
 
       {/* Full Beer Rankings Section Header */}
-      <div className="flex items-center justify-between gap-4 mb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h2 className="text-base font-bold text-white">Alla öl</h2>
-        <span className="text-xs text-slate-400">Sorterat efter fallande snittbetyg</span>
+        <div className="flex items-center gap-3 text-xs text-slate-400">
+          <span>
+            {activeSortTester
+              ? `Sorterat efter ${
+                  activeSortTester.name.endsWith('s')
+                    ? activeSortTester.name
+                    : `${activeSortTester.name}s`
+                } betyg (${sortDir === 'desc' ? 'högst först' : 'lägst först'})`
+              : `Sorterat efter ${sortDir === 'desc' ? 'fallande' : 'stigande'} snittbetyg`}
+          </span>
+          {(sortKey !== 'average' || sortDir !== 'desc') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSortKey('average');
+                setSortDir('desc');
+              }}
+              className="text-amber-400 hover:text-amber-300 font-semibold transition-colors"
+            >
+              Återställ
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Complete Rankings Table (always descending by average score) */}
+      {/* Complete Rankings Table (sortable by Snitt or clicking any tester's name) */}
       <div className="overflow-hidden rounded-2xl bg-[#14201c] border border-amber-950/40 shadow-xl">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-slate-200">
@@ -504,24 +591,87 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                 <th scope="col" className="py-3.5 px-3 font-medium">
                   Öl & Bryggeri
                 </th>
-                <th scope="col" className="py-3.5 px-3 font-medium text-center">
-                  Snitt
+                <th
+                  scope="col"
+                  aria-sort={
+                    sortKey === 'average'
+                      ? sortDir === 'desc'
+                        ? 'descending'
+                        : 'ascending'
+                      : 'none'
+                  }
+                  className="py-3.5 px-3 font-medium text-center"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('average')}
+                    title="Sortera efter snittbetyg"
+                    className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 uppercase tracking-wider transition-colors cursor-pointer ${
+                      sortKey === 'average'
+                        ? 'text-amber-300 bg-amber-500/12 font-bold'
+                        : 'text-slate-400 hover:text-amber-200 hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span>Snitt</span>
+                    {sortKey === 'average' &&
+                      (sortDir === 'desc' ? (
+                        <ArrowDown className="w-3 h-3 text-amber-400" />
+                      ) : (
+                        <ArrowUp className="w-3 h-3 text-amber-400" />
+                      ))}
+                  </button>
                 </th>
-                {TESTERS.map((tester) => (
-                  <th key={tester.id} scope="col" className="py-3.5 px-2 font-medium text-center">
-                    {tester.name}
-                  </th>
-                ))}
+                {TESTERS.map((tester) => {
+                  const isSortedByTester = sortKey === tester.id;
+                  return (
+                    <th
+                      key={tester.id}
+                      scope="col"
+                      aria-sort={
+                        isSortedByTester
+                          ? sortDir === 'desc'
+                            ? 'descending'
+                            : 'ascending'
+                          : 'none'
+                      }
+                      className="py-3.5 px-1.5 font-medium text-center"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort(tester.id)}
+                        title={`Sortera efter ${tester.name}s betyg`}
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap ${
+                          isSortedByTester
+                            ? 'text-amber-300 bg-amber-500/12 font-bold'
+                            : 'text-slate-400 hover:text-amber-200 hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <span>{tester.name}</span>
+                        {isSortedByTester &&
+                          (sortDir === 'desc' ? (
+                            <ArrowDown className="w-3 h-3 text-amber-400 shrink-0" />
+                          ) : (
+                            <ArrowUp className="w-3 h-3 text-amber-400 shrink-0" />
+                          ))}
+                      </button>
+                    </th>
+                  );
+                })}
                 <th scope="col" className="py-3.5 pr-4 pl-2 font-medium text-right">
                   Status
                 </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 font-sans">
-              {sortedBeersDesc.map((item, index) => {
+              {tableBeers.map((item, index) => {
                 const { beer, dayRating, stats, userHasRated } = item;
                 const scoreStyle = userHasRated && stats.average !== null ? getScoreStyle(stats.average) : null;
-                const isTop3 = index < 3 && userHasRated && stats.average !== null;
+                const hasRelevantScore =
+                  userHasRated &&
+                  (sortKey === 'average'
+                    ? stats.average !== null
+                    : typeof dayRating[sortKey]?.score === 'number');
+                const isTop3 = index < 3 && hasRelevantScore && sortDir === 'desc';
 
                 return (
                   <tr
@@ -532,7 +682,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                     {/* Rank Number */}
                     <td className="py-4 pl-4 pr-2 font-mono tabular-nums">
                       <div className="flex items-center gap-1.5">
-                        {!userHasRated ? (
+                        {!hasRelevantScore ? (
                           <span className="text-slate-600 font-medium pl-1.5">–</span>
                         ) : isTop3 ? (
                           <span className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-500/20 text-amber-400 text-xs font-bold border border-amber-500/40">
@@ -560,7 +710,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                     </td>
 
                     {/* Average Score */}
-                    <td className="py-4 px-3 text-center">
+                    <td
+                      className={`py-4 px-3 text-center transition-colors ${
+                        sortKey === 'average' ? 'bg-amber-500/[0.04]' : ''
+                      }`}
+                    >
                       {userHasRated && stats.average !== null ? (
                         <div
                           className="inline-block px-2.5 py-1 rounded-lg text-sm font-extrabold font-mono tabular-nums shadow-sm"
@@ -589,12 +743,18 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                       const score = dayRating[tester.id]?.score;
                       const hasScore = typeof score === 'number';
                       const testerStyle = hasScore && userHasRated ? getScoreStyle(score) : null;
+                      const isActiveColumn = sortKey === tester.id;
                       return (
-                        <td key={tester.id} className="py-4 px-2 text-center font-mono tabular-nums">
+                        <td
+                          key={tester.id}
+                          className={`py-4 px-2 text-center font-mono tabular-nums transition-colors ${
+                            isActiveColumn ? 'bg-amber-500/[0.05]' : ''
+                          }`}
+                        >
                           {hasScore ? (
                             userHasRated ? (
                               <span
-                                className="text-xs font-bold"
+                                className={isActiveColumn ? 'text-sm font-extrabold' : 'text-xs font-bold'}
                                 style={{ color: testerStyle?.color }}
                               >
                                 {score.toFixed(1)}
